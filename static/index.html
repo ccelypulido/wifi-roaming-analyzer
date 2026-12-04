@@ -1114,9 +1114,10 @@
             </div>
 
             <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
-              <select id="ai-model-selector" class="toolbar-select" style="min-width: 225px; font-weight: 600;">
-                <option value="gemini-3.8-flash">⚡ Gemini 3.8 Flash (Tiempo Real & Ágil)</option>
-                <option value="gemini-4-argon">🧠 Gemini 4 Argon (Auditoría Profunda)</option>
+              <select id="ai-model-selector" class="toolbar-select" style="min-width: 240px; font-weight: 600;">
+                <option value="gemini-4-hydrogen">⚡ Gemini 4 Hydrogen (Recomendado - Tiempo Real)</option>
+                <option value="gemini-4-neon">✨ Gemini 4 Neon (Frontera & Diagnóstico Ágil)</option>
+                <option value="gemini-4-carbon">🧠 Gemini 4 Carbon (Auditoría Profunda)</option>
                 <option value="gemini-3.5-flash-lite">🚀 Gemini 3.5 Flash-Lite (Ultra Rápido)</option>
               </select>
               <button type="button" id="btn-ai-edit-context" class="btn-secondary" style="font-size: 0.82rem; display: inline-flex; align-items: center; gap: 0.4rem;">
@@ -1125,6 +1126,9 @@
               </button>
               <button type="button" id="btn-ai-quick-audit" class="btn-primary" style="background: linear-gradient(135deg, #7c3aed, #4f46e5); font-size: 0.84rem; display: inline-flex; align-items: center; gap: 0.45rem;">
                 <i class="fa-solid fa-wand-magic-sparkles"></i> Auditar Captura Actual
+              </button>
+              <button type="button" id="btn-ai-generate-pdf" class="btn-secondary" style="border-color: rgba(220, 38, 38, 0.35); color: #b91c1c; background: rgba(254, 226, 226, 0.35); font-size: 0.84rem; font-weight: 600; display: inline-flex; align-items: center; gap: 0.45rem;" title="Genera un informe técnico en PDF con los hallazgos y recomendaciones encontradas">
+                <i class="fa-solid fa-file-pdf"></i> Generar Informe PDF
               </button>
             </div>
           </div>
@@ -1300,6 +1304,27 @@
               </div>
             </div>
 
+            <!-- Generated PDF Reports History Card -->
+            <div class="card" id="card-ai-pdf-reports">
+              <div class="card-header" style="margin-bottom: 0.65rem;">
+                <div class="card-title">
+                  <i class="fa-solid fa-file-pdf" style="color: #dc2626;"></i>
+                  <span>Informes PDF Generados</span>
+                </div>
+                <div style="display: flex; align-items: center; gap: 0.4rem;">
+                  <span id="ai-reports-count" class="badge" style="font-size: 0.7rem;">0 archivos</span>
+                  <button type="button" id="btn-ai-refresh-reports" class="btn-secondary" style="font-size: 0.72rem; padding: 0.22rem 0.5rem;" title="Actualizar lista de informes PDF">
+                    <i class="fa-solid fa-rotate"></i>
+                  </button>
+                </div>
+              </div>
+              <div id="ai-reports-list" style="display: flex; flex-direction: column; gap: 0.5rem; max-height: 240px; overflow-y: auto;">
+                <div style="padding: 0.7rem; background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 8px; font-size: 0.78rem; color: var(--text-muted);">
+                  Aún no se han generado informes PDF. Pídele al agente <em>"Genera un informe PDF"</em> o usa el botón superior.
+                </div>
+              </div>
+            </div>
+
           </div>
 
           <!-- Right Column: Interactive Diagnosis & Multi-Turn Chat with Gemini -->
@@ -1327,8 +1352,8 @@
               <button type="button" class="ai-prompt-chip" data-prompt="Tomando en cuenta la descripción física de esta zona y las lecturas actuales en dBm y ms, ¿qué ajustes de potencia, canales o ubicación de APs recomiendas?">
                 🏗️ Recomendación RF según Espacio Físico
               </button>
-              <button type="button" class="ai-prompt-chip" data-prompt="Genera un dictamen técnico ejecutivo listo para compartir con el proveedor de red y el equipo de sistemas resumiendo los percentiles P50/P95/P99 y hallazgos.">
-                📋 Generar Dictamen Técnico Ejecutivo
+              <button type="button" class="ai-prompt-chip" data-prompt="Genera un informe técnico profesional en formato PDF con los hallazgos encontrados en Capa 1/2, Capa 3/4 y Capa 7, los percentiles P50/P95/P99, correlación con el espacio físico y el plan de recomendaciones priorizadas.">
+                📄 Generar Informe PDF de Hallazgos
               </button>
             </div>
 
@@ -1342,7 +1367,7 @@
                 <div class="ai-msg-body">
                   Hola. Estoy conectado a los motores de telemetría en vivo (<strong>Wi-Fi RF, Roaming, Espectro de Canales, Sonda HTTP de 5 Fases y Traceroute</strong>).
                   <br><br>
-                  💡 <strong>Consejo para mayor precisión:</strong> Completa a la izquierda la <em>Ficha del Espacio Físico</em> o responde las <em>Preguntas Situacionales</em> (altura de APs, estanterías metálicas, tipo de terminal PDA/POS) y luego haz clic en <strong>"Auditar Captura Actual"</strong> o escribe tu consulta abajo.
+                  💡 <strong>Consejo para mayor precisión:</strong> Completa a la izquierda la <em>Ficha del Espacio Físico</em> o responde las <em>Preguntas Situacionales</em> (altura de APs, estanterías metálicas, tipo de terminal PDA/POS) y luego haz clic en <strong>"Auditar Captura Actual"</strong>, escribe tu consulta abajo o pídeme <strong>"Genera un informe en PDF"</strong> para descargar un documento técnico con hallazgos y recomendaciones.
                 </div>
               </div>
             </div>
@@ -1555,9 +1580,10 @@
                 <div class="form-group" style="margin-bottom: 0.85rem;">
                   <label class="form-label" style="font-weight: 600;">Modelo Gemini Predeterminado:</label>
                   <select id="cfg-gemini-model" class="toolbar-select" style="width: 100%;">
-                    <option value="gemini-3.8-flash">gemini-3.8-flash (Recomendado - Rápido para telemetría en vivo)</option>
-                    <option value="gemini-4-argon">gemini-4-argon (Máximo razonamiento para auditoría forense)</option>
-                    <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Ligero y económico)</option>
+                    <option value="gemini-4-hydrogen">gemini-4-hydrogen (Recomendado - Rápido y agéntico para telemetría en vivo)</option>
+                    <option value="gemini-4-neon">gemini-4-neon (Inteligencia de frontera equilibrada y ágil)</option>
+                    <option value="gemini-4-carbon">gemini-4-carbon (Máximo razonamiento para auditoría forense)</option>
+                    <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Ultra rápido, ligero y económico)</option>
                   </select>
                 </div>
 

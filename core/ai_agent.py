@@ -4,11 +4,12 @@ Motor de Agente Inteligente, Compilador de Contexto Físico y Cliente Gemini Int
 
 Características principales:
 1. Sigue la arquitectura actual de Google Gemini Interactions API:
-   - Modelos actuales: `gemini-3.8-flash` (por defecto, rápido y multimodal/agéntico)
-     y `gemini-4-argon` (razonamiento profundo y auditoría forense).
+   - Modelos actuales: `gemini-4-hydrogen` (por defecto, rápido y agéntico),
+     `gemini-4-neon` (inteligencia de frontera equilibrada), `gemini-4-carbon`
+     (máximo razonamiento y auditoría forense) y `gemini-3.5-flash-lite` (ultra rápido/económico).
    - Conversaciones con estado (`previous_interaction_id`).
    - Function Calling nativo (`type: "function"` / `function_call` / `function_result`).
-2. Soporta ejecución vía SDK oficial `google-genai` (>= 2.30.1) si está instalado, o
+2. Soporta ejecución vía SDK oficial `google-genai` (>= 2.34.0) si está instalado, o
    cliente HTTPS nativo (`urllib.request`) hacia `https://generativelanguage.googleapis.com/v1beta/interactions`
    para preservar la compatibilidad Zero-Pip / Offline-Ready del proyecto.
 3. Integra el Sistema de Enriquecimiento de Contexto en 3 Capas:
@@ -18,21 +19,46 @@ Características principales:
 """
 
 import json
+import os
+import re
 import time
 import urllib.request
 import urllib.error
 from typing import Dict, Any, List, Optional, Callable
 
 from database import database
-from core import secrets_manager, net_diag
+from core import secrets_manager, net_diag, pdf_report
+
+PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPORTS_DIR = os.path.join(PROJECT_DIR, "reports")
 
 ALLOWED_MODELS = {
-    "gemini-3.8-flash": "Gemini 3.8 Flash (Tiempo Real & Diagnóstico Ágil)",
-    "gemini-4-argon": "Gemini 4 Argon (Auditoría Profunda & Causa Raíz)",
-    "gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite (Alta Velocidad)",
+    "gemini-4-hydrogen": "Gemini 4 Hydrogen (Recomendado - Tiempo Real & Agéntico)",
+    "gemini-4-neon": "Gemini 4 Neon (Inteligencia de Frontera & Diagnóstico Ágil)",
+    "gemini-4-carbon": "Gemini 4 Carbon (Auditoría Profunda & Máximo Razonamiento)",
+    "gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite (Ultra Rápido & Económico)",
 }
 
-DEFAULT_MODEL = "gemini-3.8-flash"
+DEFAULT_MODEL = "gemini-4-hydrogen"
+
+# Mapa de migración automática para modelos deprecados o de generación anterior
+LEGACY_MODEL_ALIASES = {
+    "gemini-4-argon": "gemini-4-carbon",
+    "gemini-3.8-flash": "gemini-4-hydrogen",
+    "gemini-3.7-flash": "gemini-4-hydrogen",
+    "gemini-3-pro-preview": "gemini-4-carbon",
+    "gemini-2.5-pro": "gemini-4-hydrogen",
+    "gemini-2.5-flash": "gemini-3.5-flash-lite",
+}
+
+
+def normalize_model_id(model_name: Optional[str]) -> str:
+    """Normaliza y migra automáticamente IDs de modelos obsoletos al catálogo Gemini vigente."""
+    raw = str(model_name or "").strip()
+    if not raw:
+        return DEFAULT_MODEL
+    mapped = LEGACY_MODEL_ALIASES.get(raw, raw)
+    return mapped if mapped in ALLOWED_MODELS else DEFAULT_MODEL
 
 SYSTEM_INSTRUCTION_CWNE = """Eres el Arquitecto Principal de Redes Inalámbricas (CWNE - Certified Wireless Network Expert) y Especialista en Observabilidad de Aplicaciones Empresariales integrado en 'Wi-Fi & Enterprise Application Telemetry Analyzer'.
 
@@ -49,7 +75,10 @@ REGLAS DE RAZONAMIENTO Y ENRIQUECIMIENTO DE CONTEXTO FÍSICO:
    - Si el modo de prueba es *Estático* pero ves eventos de roaming, diagnostica inmediatamente *Ping-Pong Roaming* (exceso de solapamiento de celdas o umbrales agresivos). Si es *Caminando* o en *Montacargas* y la señal cae por debajo de -78 dBm sin saltar a un AP vecino mejor, diagnostica *Sticky Client* y recomienda revisar 802.11k/v/r y tasas básicas (Minimum Basic Rates).
 3. **Haz preguntas situacionales cuando el contexto físico esté incompleto o los datos sean ambiguos:**
    - Si el perfil físico de la zona actual NO está configurado o falta información clave para explicar una anomalía, incluye al final de tu análisis una sección breve llamada `### 🔍 Preguntas para Afinar el Diagnóstico` con 1 o 2 preguntas concretas sobre el espacio físico (ej. altura de APs, si acaba de cruzar un muro/puerta metálica, si hay alta densidad de usuarios o motores cerca).
-4. Responde siempre en español claro, estructurado en Markdown con viñetas, citando las métricas exactas observadas (`dBm`, `ms`, `BSSID`, `Nombre de AP`, `Canal`, `P95`, `TTFB`)."""
+4. Responde siempre en español claro, estructurado en Markdown con viñetas, citando las métricas exactas observadas (`dBm`, `ms`, `BSSID`, `Nombre de AP`, `Canal`, `P95`, `TTFB`).
+5. **Generación de Informes en PDF (`generate_pdf_report`)**:
+   - Cuando el operador solicite crear, generar, exportar o descargar un **informe, reporte, dictamen o documento PDF** con los hallazgos y recomendaciones, primero consulta las herramientas de telemetría necesarias si aún no tienes el panorama completo y luego **invoca obligatoriamente la herramienta `generate_pdf_report`** pasando un `executive_summary`, una lista bien estructurada de `findings` (hallazgos con capa OSI, severidad, evidencia numérica y descripción) y una lista priorizada de `recommendations` (prioridad, responsable, acción concreta e impacto esperado).
+   - Después de invocar `generate_pdf_report`, responde en el chat resumiendo los hallazgos principales y confirmando que el archivo PDF ya está generado y disponible para descarga."""
 
 
 # ==============================================================================
@@ -255,6 +284,101 @@ GEMINI_TOOLS_DECLARATIONS = [
                     "description": "Nombre de la Zona (opcional, por defecto la activa).",
                 },
             },
+        },
+    },
+    {
+        "type": "function",
+        "name": "generate_pdf_report",
+        "description": (
+            "Genera un archivo de informe técnico profesional en formato PDF descargable por el operador, "
+            "combinando los hallazgos estructurados, las recomendaciones priorizadas y la telemetría en vivo "
+            "(RF, Roaming, Espectro, Percentiles HTTP/TTFB y Contexto Físico). "
+            "Úsala SIEMPRE que el operador pida crear, generar, exportar o descargar un informe, reporte o documento PDF."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "title": {
+                    "type": "string",
+                    "description": "Título ejecutivo del informe PDF (ej. 'Informe de Auditoría Wi-Fi y Aplicaciones - Bodega CLEN').",
+                },
+                "executive_summary": {
+                    "type": "string",
+                    "description": "Resumen ejecutivo claro con el veredicto global y la causa raíz principal identificada.",
+                },
+                "overall_severity": {
+                    "type": "string",
+                    "enum": ["critico", "alto", "medio", "saludable"],
+                    "description": "Nivel de severidad global del diagnóstico: critico, alto, medio o saludable.",
+                },
+                "findings": {
+                    "type": "array",
+                    "description": "Lista estructurada de hallazgos técnicos encontrados durante la auditoría.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "title": {"type": "string", "description": "Título breve del hallazgo."},
+                            "layer": {
+                                "type": "string",
+                                "description": "Capa OSI afectada (ej. 'Capa 1/2 (RF / Roaming)', 'Capa 3/4 (Red Local / DNS)', 'Capa 7 (Aplicación / Backend)').",
+                            },
+                            "severity": {
+                                "type": "string",
+                                "enum": ["critico", "alto", "medio", "bajo", "info"],
+                                "description": "Severidad del hallazgo.",
+                            },
+                            "evidence": {
+                                "type": "string",
+                                "description": "Métricas exactas observadas (dBm, ms, BSSID, AP, canal, P95, TTFB, etc.).",
+                            },
+                            "description": {
+                                "type": "string",
+                                "description": "Explicación técnica del hallazgo y su relación con las condiciones físicas del sitio.",
+                            },
+                        },
+                        "required": ["title", "layer", "severity", "description"],
+                    },
+                },
+                "recommendations": {
+                    "type": "array",
+                    "description": "Plan de recomendaciones accionables y priorizadas para resolver los hallazgos.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "priority": {
+                                "type": "string",
+                                "description": "Prioridad (ej. 'Inmediata (P1)', 'Corto Plazo (P2)', 'Optimización (P3)').",
+                            },
+                            "owner": {
+                                "type": "string",
+                                "description": "Equipo responsable sugerido (ej. 'Redes Inalámbricas / RF', 'Infraestructura Red', 'Sistemas / Backend').",
+                            },
+                            "action": {
+                                "type": "string",
+                                "description": "Acción técnica específica a ejecutar.",
+                            },
+                            "expected_impact": {
+                                "type": "string",
+                                "description": "Mejora operativa esperada tras aplicar la acción.",
+                            },
+                        },
+                        "required": ["priority", "action"],
+                    },
+                },
+                "conclusions": {
+                    "type": "string",
+                    "description": "Conclusiones finales y próximos pasos de validación sugeridos (opcional).",
+                },
+                "location": {
+                    "type": "string",
+                    "description": "Nombre de la Sede (opcional, por defecto la activa).",
+                },
+                "zone": {
+                    "type": "string",
+                    "description": "Nombre de la Zona (opcional, por defecto la activa).",
+                },
+            },
+            "required": ["title", "executive_summary", "overall_severity", "findings", "recommendations"],
         },
     },
 ]
@@ -540,10 +664,298 @@ class TelemetryAgentRuntime:
                     location=args.get("location"),
                     zone=args.get("zone"),
                 )
+            elif name == "generate_pdf_report":
+                return self.tool_generate_pdf_report(
+                    title=args.get("title"),
+                    executive_summary=args.get("executive_summary"),
+                    overall_severity=args.get("overall_severity", "medio"),
+                    findings=args.get("findings"),
+                    recommendations=args.get("recommendations"),
+                    conclusions=args.get("conclusions"),
+                    location=args.get("location"),
+                    zone=args.get("zone"),
+                    model_used=args.get("_model_used"),
+                )
             else:
                 return {"error": f"Herramienta desconocida: {name}"}
         except Exception as e:
             return {"error": f"Error ejecutando {name}: {str(e)}"}
+
+    def tool_generate_pdf_report(
+        self,
+        title: Optional[str] = None,
+        executive_summary: Optional[str] = None,
+        overall_severity: str = "medio",
+        findings: Optional[List[Dict[str, Any]]] = None,
+        recommendations: Optional[List[Dict[str, Any]]] = None,
+        conclusions: Optional[str] = None,
+        location: Optional[str] = None,
+        zone: Optional[str] = None,
+        model_used: Optional[str] = None,
+        raw_markdown: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Compila un informe técnico en PDF combinando hallazgos/recomendaciones del agente
+        con la telemetría real capturada en vivo y lo persiste en reports/ + SQLite.
+        """
+        snapshot = self.tool_get_live_telemetry_snapshot()
+        loc = (location or snapshot.get("location") or "Tienda_Principal").strip()
+        zn = (zone if zone is not None and str(zone).strip() != "" else snapshot.get("zone", "")).strip()
+        spectrum = self.tool_get_rf_spectrum_scan()
+        roaming = self.tool_get_roaming_events_analysis(limit=20, location=loc, zone=zn)
+        http_stats = self.tool_get_http_phases_breakdown(limit=25, location=loc, zone=zn)
+        annotations = database.get_agent_annotations(location_filter=loc, zone_filter=zn, limit=10)
+
+        cfg = database.get_config()
+        resolved_model = model_used or normalize_model_id(cfg.get("gemini_model") or DEFAULT_MODEL)
+
+        clean_findings = findings if isinstance(findings, list) else []
+        clean_recs = recommendations if isinstance(recommendations, list) else []
+
+        # Si no llegaron hallazgos/recomendaciones estructurados y tampoco markdown, sintetizar desde telemetría real
+        if not clean_findings and not raw_markdown:
+            auto_sev, auto_summary, auto_findings, auto_recs, auto_concl = self._synthesize_heuristic_report_sections(
+                snapshot, spectrum, roaming, http_stats
+            )
+            overall_severity = overall_severity or auto_sev
+            executive_summary = executive_summary or auto_summary
+            clean_findings = auto_findings
+            if not clean_recs:
+                clean_recs = auto_recs
+            conclusions = conclusions or auto_concl
+
+        report_title = (
+            str(title).strip()
+            if title and str(title).strip()
+            else f"Informe de Diagnóstico Wi-Fi y Aplicaciones — {loc}" + (f" / {zn}" if zn else "")
+        )
+
+        report_payload = {
+            "title": report_title,
+            "location": loc,
+            "zone": zn or "General",
+            "model": resolved_model,
+            "overall_severity": overall_severity or "info",
+            "executive_summary": executive_summary or "",
+            "findings": clean_findings,
+            "recommendations": clean_recs,
+            "conclusions": conclusions or "",
+            "raw_markdown": raw_markdown or "",
+            "telemetry_snapshot": snapshot,
+            "http_stats": http_stats,
+            "roaming_summary": roaming,
+            "spectrum_summary": spectrum,
+            "field_annotations": annotations,
+        }
+
+        result = pdf_report.generate_ai_pdf_report(report_payload, REPORTS_DIR)
+        if result.get("status") == "success":
+            database.save_ai_generated_report(result)
+            # Evitar exponer rutas absolutas internas en respuestas al modelo/cliente
+            public_meta = {k: v for k, v in result.items() if k != "full_path"}
+            return {
+                "status": "success",
+                "message": f"Informe PDF generado correctamente: {result['filename']}",
+                "report": public_meta,
+            }
+        return {
+            "status": "error",
+            "message": "No fue posible generar el archivo PDF.",
+        }
+
+    def generate_pdf_from_markdown(
+        self,
+        markdown_text: str,
+        title: Optional[str] = None,
+        model_used: Optional[str] = None,
+        location: Optional[str] = None,
+        zone: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Genera un informe PDF descargable a partir de un diagnóstico Markdown existente + telemetría actual."""
+        snapshot = self.tool_get_live_telemetry_snapshot()
+        spectrum = self.tool_get_rf_spectrum_scan()
+        roaming = self.tool_get_roaming_events_analysis(limit=20)
+        http_stats = self.tool_get_http_phases_breakdown(limit=25)
+        auto_sev, auto_summary, auto_findings, auto_recs, _ = self._synthesize_heuristic_report_sections(
+            snapshot, spectrum, roaming, http_stats
+        )
+        # Usar el resumen del markdown como contenido principal y conservar los hallazgos cuantitativos detectados
+        return self.tool_generate_pdf_report(
+            title=title,
+            executive_summary=auto_summary if not markdown_text else "",
+            overall_severity=auto_sev,
+            findings=auto_findings,
+            recommendations=auto_recs,
+            location=location,
+            zone=zone,
+            model_used=model_used,
+            raw_markdown=markdown_text,
+        )
+
+    @staticmethod
+    def _is_pdf_report_request(user_prompt: str, mode: str = "chat") -> bool:
+        if mode == "pdf_report":
+            return True
+        txt = (user_prompt or "").lower()
+        if "pdf" in txt:
+            return True
+        doc_words = ("informe", "reporte", "documento", "dictamen")
+        action_words = ("genera", "crea", "elabora", "exporta", "descarga", "haz", "emit", "prepar", "redact", "arm")
+        return any(dw in txt for dw in doc_words) and any(aw in txt for aw in action_words)
+
+    def _synthesize_heuristic_report_sections(
+        self,
+        snapshot: Dict[str, Any],
+        spectrum: Dict[str, Any],
+        roaming: Dict[str, Any],
+        http_stats: Dict[str, Any],
+    ):
+        """Construye severidad, resumen, hallazgos y recomendaciones estructuradas desde telemetría real."""
+        rf = snapshot.get("rf_state") or {}
+        net = snapshot.get("local_network") or {}
+        http = snapshot.get("http_probe_latest") or {}
+        cons = http_stats.get("consolidated_statistics") or {}
+        phase_avgs = http_stats.get("recent_phase_averages_ms") or {}
+
+        sig = rf.get("signal_dbm")
+        gw_ping = net.get("gateway_ping_ms")
+        ttfb = phase_avgs.get("ttfb_ms") or http.get("ttfb_ms") or 0
+        p95 = cons.get("p95_latency_ms") or cons.get("p95_ms") or http.get("total_active_ms") or 0
+        cci = spectrum.get("co_channel_interferers_count") or 0
+        sticky = bool(spectrum.get("sticky_client_detected"))
+        crit_roams = roaming.get("critical_handoffs_count") or 0
+        ping_pong = roaming.get("suspected_ping_pong_pairs") or []
+
+        findings: List[Dict[str, Any]] = []
+        recs: List[Dict[str, Any]] = []
+        severity_rank = 0  # 0=saludable, 1=medio, 2=alto, 3=critico
+
+        if sticky:
+            severity_rank = max(severity_rank, 3)
+            best = (spectrum.get("better_roaming_candidates") or [{}])[0]
+            findings.append({
+                "title": "Comportamiento de Sticky Client (Cliente Pegajoso)",
+                "layer": "Capa 1/2 (RF / Roaming)",
+                "severity": "critico",
+                "evidence": f"Señal actual {sig} dBm en {rf.get('ap_name') or rf.get('bssid')} vs candidato {best.get('ap_name') or best.get('bssid')} a {best.get('signal_dbm')} dBm",
+                "description": "El terminal mantiene asociación con un Access Point lejano de baja potencia a pesar de existir un AP vecino del mismo SSID con señal significativamente superior.",
+            })
+            recs.append({
+                "priority": "Inmediata (P1)",
+                "owner": "Redes Inalámbricas / RF",
+                "action": "Habilitar 802.11k/v/r, elevar las tasas básicas mínimas (Minimum Basic Rates a 12/24 Mbps) y ajustar el umbral de roaming aggressiveness en las terminales PDA/Wi-Fi.",
+                "expected_impact": "Transiciones limpias entre celdas sin cortes ni congelamientos al desplazarse.",
+            })
+
+        if sig is not None and sig <= -75 and sig > -99:
+            severity_rank = max(severity_rank, 3 if sig <= -80 else 2)
+            findings.append({
+                "title": "Cobertura RF por Debajo del Umbral Empresarial (-67 dBm)",
+                "layer": "Capa 1/2 (RF Wi-Fi)",
+                "severity": "critico" if sig <= -80 else "alto",
+                "evidence": f"RSSI {sig} dBm ({rf.get('signal_pct')}%) | Banda {rf.get('band')} | Canal {rf.get('channel')} | AP {rf.get('ap_name') or rf.get('bssid')}",
+                "description": "La potencia recibida es insuficiente para garantizar enlaces estables en aplicaciones sensibles a latencia o terminales portátiles (PDA/POS), provocando retransmisiones de Capa 2.",
+            })
+            recs.append({
+                "priority": "Inmediata (P1)",
+                "owner": "Redes Inalámbricas / RF",
+                "action": "Evaluar densidad/ubicación de Access Points en la zona, reducir atenuación por obstáculos físicos (racks/muros) o reorientar antenas direccionales para mantener >= -67 dBm.",
+                "expected_impact": "Eliminación de zonas de sombra RF y reducción drástica de retransmisiones.",
+            })
+
+        if cci >= 3:
+            severity_rank = max(severity_rank, 1)
+            findings.append({
+                "title": "Congestión e Interferencia Co-Canal (CCI)",
+                "layer": "Capa 1/2 (Espectro RF)",
+                "severity": "medio",
+                "evidence": f"{cci} APs vecinos detectados operando en el mismo canal {rf.get('channel')} ({rf.get('band')})",
+                "description": "Múltiples transmisores compartiendo el mismo canal incrementan la contención del medio (CSMA/CA), degradando el tiempo de aire efectivo y elevando la latencia variable (jitter).",
+            })
+            recs.append({
+                "priority": "Corto Plazo (P2)",
+                "owner": "Redes Inalámbricas / RF",
+                "action": "Ejecutar replanificación de canales (RRM/DCA), priorizar canales no solapados de 20 MHz en 5 GHz y reducir anchos de canal de 40/80 MHz en zonas de alta densidad.",
+                "expected_impact": "Menor contención de aire y mayor estabilidad en latencia local.",
+            })
+
+        if ping_pong or crit_roams >= 2:
+            severity_rank = max(severity_rank, 2)
+            findings.append({
+                "title": "Inestabilidad de Roaming (Handoffs Críticos / Ping-Pong)",
+                "layer": "Capa 2 (Roaming Wi-Fi)",
+                "severity": "alto",
+                "evidence": f"Eventos analizados: {roaming.get('total_events_returned', 0)} | Críticos: {crit_roams} | Pares Ping-Pong: {len(ping_pong)}",
+                "description": "Se detectaron saltos repetitivos o con señal degradada entre Access Points, lo cual introduce micro-cortes perceptibles en sesiones TCP/WMS/VoIP.",
+            })
+            recs.append({
+                "priority": "Corto Plazo (P2)",
+                "owner": "Redes Inalámbricas / RF",
+                "action": "Calibrar la potencia Tx de los APs adyacentes (evitar exceso de solapamiento de celdas) y validar roaming rápido 802.11r/OKC en el controlador Wi-Fi.",
+                "expected_impact": "Reducción de saltos innecesarios y tiempos de handoff inferiores a 50 ms.",
+            })
+
+        if gw_ping is not None and gw_ping > 35:
+            severity_rank = max(severity_rank, 2)
+            findings.append({
+                "title": "Latencia Elevada hacia el Gateway Local",
+                "layer": "Capa 2/3 (Acceso Local / LAN)",
+                "severity": "alto" if gw_ping > 80 else "medio",
+                "evidence": f"Ping a Gateway {net.get('gateway_ip')}: {gw_ping} ms (umbral nominal < 15 ms)",
+                "description": "El tiempo de ida y vuelta al primer salto de red supera los parámetros nominales, evidenciando contención inalámbrica, interferencia no-Wi-Fi o saturación en el enlace troncal del AP.",
+            })
+            recs.append({
+                "priority": "Inmediata (P1)",
+                "owner": "Infraestructura / Red Local",
+                "action": "Verificar errores CRC/colisiones en el puerto switch del AP, revisar utilización de canal y descartar fuentes de interferencia no-Wi-Fi en la zona.",
+                "expected_impact": "Normalización del ping local por debajo de 10-15 ms.",
+            })
+
+        if ttfb and float(ttfb) > 500:
+            severity_rank = max(severity_rank, 2 if (gw_ping is None or gw_ping < 20) else 1)
+            findings.append({
+                "title": "Tiempo de Respuesta de Servidor Elevado (TTFB Capa 7)",
+                "layer": "Capa 7 (Aplicación / Backend)",
+                "severity": "alto" if float(ttfb) > 1000 else "medio",
+                "evidence": f"URL {http.get('target_url')} | TTFB: {ttfb} ms | P95 Total: {p95} ms | Ping GW: {gw_ping} ms",
+                "description": "El servidor de aplicación presenta demoras importantes en entregar el primer byte de respuesta, apuntando a carga en el backend, consultas lentas en base de datos o latencia WAN.",
+            })
+            recs.append({
+                "priority": "Corto Plazo (P2)",
+                "owner": "Sistemas / Backend Aplicación",
+                "action": "Revisar métricas de CPU/BD, logs de transacciones lentas en el servidor objetivo y tiempos de respuesta del balanceador/proxy intermedio.",
+                "expected_impact": "Reducción del TTFB y tiempos de transacción más rápidos para los usuarios.",
+            })
+
+        if not findings:
+            findings.append({
+                "title": "Parámetros de Red Wi-Fi y Aplicación en Rango Nominal",
+                "layer": "Capa 1-7 (Estado Integral)",
+                "severity": "saludable",
+                "evidence": f"Señal {sig} dBm | Ping GW {gw_ping} ms | TTFB {ttfb} ms | P95 {p95} ms",
+                "description": "Las métricas capturadas en el momento de la auditoría se encuentran dentro de los umbrales operativos recomendados sin anomalías críticas activas.",
+            })
+            recs.append({
+                "priority": "Optimización (P3)",
+                "owner": "Operación en Sitio / Monitoreo",
+                "action": "Mantener el monitoreo preventivo durante horas pico de operación y registrar cualquier síntoma intermitente con la ficha física de la zona.",
+                "expected_impact": "Detección temprana de degradaciones estacionales o por alta concurrencia.",
+            })
+
+        sev_map = {0: "saludable", 1: "medio", 2: "alto", 3: "critico"}
+        overall_sev = sev_map[severity_rank]
+        loc = snapshot.get("location", "Sede")
+        zn = snapshot.get("zone", "General")
+        summary = (
+            f"Auditoría técnica ejecutada en {loc} (Zona: {zn}). "
+            f"Se identificaron {len(findings)} hallazgo(s) clave(s) con estado global {overall_sev.upper()} "
+            f"y se definieron {len(recs)} recomendación(es) priorizada(s) para estabilizar la conectividad Wi-Fi y el rendimiento de la aplicación."
+        )
+        conclusions = (
+            "Se recomienda aplicar las acciones de prioridad P1 en primera instancia y ejecutar un nuevo walk-test de verificación "
+            "para confirmar la mejora en RSSI (dBm), latencia de Gateway y percentiles P95/P99 de la sonda HTTP."
+        )
+        return overall_sev, summary, findings, recs, conclusions
 
     # ------------------------------------------------------------------
     # Generador de Preguntas Situacionales en Vivo (Capa 2 de Contexto)
@@ -763,9 +1175,7 @@ class TelemetryAgentRuntime:
         api_key, key_source = secrets_manager.resolve_gemini_api_key(
             cfg.get("gemini_api_key_enc", "")
         )
-        model = model_override or cfg.get("gemini_model") or DEFAULT_MODEL
-        if model not in ALLOWED_MODELS:
-            model = DEFAULT_MODEL
+        model = normalize_model_id(model_override or cfg.get("gemini_model") or DEFAULT_MODEL)
 
         snapshot = self.tool_get_live_telemetry_snapshot()
         loc = snapshot.get("location", "Tienda_Principal")
@@ -801,21 +1211,38 @@ class TelemetryAgentRuntime:
         # e indicamos cómo activar la clave o usar el servidor MCP desde Antigravity
         if not api_key:
             fallback_md = self._build_local_heuristic_diagnosis(user_prompt, snapshot, annotations)
+            local_tools = ["get_live_telemetry_snapshot (local)"]
+            local_reports: List[Dict[str, Any]] = []
+            if self._is_pdf_report_request(user_prompt, mode):
+                rep_res = self.tool_generate_pdf_report(
+                    model_used="heurístico-local (Sin API Key de Gemini)",
+                    location=loc,
+                    zone=zone,
+                )
+                if rep_res.get("status") == "success" and rep_res.get("report"):
+                    local_tools.append("generate_pdf_report (local)")
+                    local_reports.append(rep_res["report"])
+                    fallback_md += (
+                        f"\n\n---\n📄 **Informe PDF generado (modo heurístico local):** "
+                        f"`{rep_res['report']['filename']}` — disponible para descarga directa abajo."
+                    )
             return {
                 "status": "local_fallback",
                 "has_api_key": False,
                 "model": "heurístico-local (Sin API Key de Gemini)",
                 "interaction_id": "",
                 "response_markdown": fallback_md,
-                "tools_used": ["get_live_telemetry_snapshot (local)"],
+                "tools_used": local_tools,
+                "generated_reports": local_reports,
                 "situational_questions": self.generate_situational_questions().get("questions", []),
             }
 
         tools_used: List[str] = []
+        generated_reports: List[Dict[str, Any]] = []
         interaction_id = ""
         final_text = ""
 
-        # Intentar primero mediante el SDK oficial google-genai (>= 2.30.1) si está disponible
+        # Intentar primero mediante el SDK oficial google-genai (>= 2.34.0) si está disponible
         used_sdk = False
         try:
             from google import genai  # type: ignore
@@ -833,9 +1260,9 @@ class TelemetryAgentRuntime:
             interaction = client.interactions.create(**create_kwargs)
             used_sdk = True
 
-            # Resolver bucle de Function Calling (hasta 4 rondas de herramientas)
+            # Resolver bucle de Function Calling (hasta 6 rondas de herramientas)
             rounds = 0
-            while getattr(interaction, "status", "") == "requires_action" and rounds < 4:
+            while getattr(interaction, "status", "") == "requires_action" and rounds < 6:
                 rounds += 1
                 steps = getattr(interaction, "steps", []) or []
                 executed_ids = {
@@ -862,8 +1289,12 @@ class TelemetryAgentRuntime:
                             fn_args = dict(fn_args)
                         except Exception:
                             fn_args = {}
+                    if fn_name == "generate_pdf_report":
+                        fn_args["_model_used"] = model
                     tools_used.append(fn_name)
                     tool_output = self.execute_tool(fn_name, fn_args)
+                    if fn_name == "generate_pdf_report" and isinstance(tool_output, dict) and tool_output.get("report"):
+                        generated_reports.append(tool_output["report"])
                     fn_results_input.append({
                         "type": "function_result",
                         "name": fn_name,
@@ -899,7 +1330,7 @@ class TelemetryAgentRuntime:
 
             resp_data = self._call_gemini_interactions_http(api_key, payload)
             rounds = 0
-            while resp_data.get("status") == "requires_action" and rounds < 4:
+            while resp_data.get("status") == "requires_action" and rounds < 6:
                 rounds += 1
                 steps = resp_data.get("steps") or []
                 executed_ids = {
@@ -918,8 +1349,13 @@ class TelemetryAgentRuntime:
                     fn_name = fc.get("name", "")
                     fn_id = fc.get("id", "")
                     fn_args = fc.get("arguments") or {}
+                    if isinstance(fn_args, dict) and fn_name == "generate_pdf_report":
+                        fn_args = dict(fn_args)
+                        fn_args["_model_used"] = model
                     tools_used.append(fn_name)
                     tool_output = self.execute_tool(fn_name, fn_args)
+                    if fn_name == "generate_pdf_report" and isinstance(tool_output, dict) and tool_output.get("report"):
+                        generated_reports.append(tool_output["report"])
                     fn_results_input.append({
                         "type": "function_result",
                         "name": fn_name,
@@ -942,6 +1378,19 @@ class TelemetryAgentRuntime:
         if not final_text:
             final_text = "El modelo completó la interacción pero no devolvió texto adicional."
 
+        # Red de seguridad: si el operador pidió explícitamente un informe PDF y el modelo respondió solo en texto,
+        # compilamos automáticamente el PDF con el análisis del modelo + telemetría en vivo.
+        if self._is_pdf_report_request(user_prompt, mode) and not generated_reports:
+            auto_rep = self.generate_pdf_from_markdown(
+                markdown_text=final_text,
+                model_used=model,
+                location=loc,
+                zone=zone,
+            )
+            if auto_rep.get("status") == "success" and auto_rep.get("report"):
+                tools_used.append("generate_pdf_report")
+                generated_reports.append(auto_rep["report"])
+
         database.save_ai_diagnosis({
             "location": loc,
             "zone": zone,
@@ -958,6 +1407,7 @@ class TelemetryAgentRuntime:
                 "gw_ping_ms": snapshot.get("local_network", {}).get("gateway_ping_ms"),
                 "ttfb_ms": snapshot.get("http_probe_latest", {}).get("ttfb_ms"),
                 "key_source": key_source,
+                "generated_reports": [r.get("filename") for r in generated_reports],
             },
         })
 
@@ -969,6 +1419,7 @@ class TelemetryAgentRuntime:
             "interaction_id": interaction_id,
             "response_markdown": final_text,
             "tools_used": tools_used,
+            "generated_reports": generated_reports,
             "situational_questions": self.generate_situational_questions().get("questions", []),
         }
 
@@ -996,7 +1447,7 @@ class TelemetryAgentRuntime:
 
         lines = [
             "### ⚡ Pre-Diagnóstico Local Basado en Telemetría y Contexto Físico",
-            "> **Nota:** Aún no has configurado tu `GEMINI_API_KEY` para invocar `gemini-3.8-flash` / `gemini-4-argon` desde la web, o estás operando en modo 100% Air-Gapped. Puedes configurar tu clave de forma segura en **Configuración -> Agente IA Gemini & MCP** o conectarte vía **Servidor MCP** desde Antigravity.",
+            "> **Nota:** Aún no has configurado tu `GEMINI_API_KEY` para invocar `gemini-4-hydrogen` / `gemini-4-carbon` desde la web, o estás operando en modo 100% Air-Gapped. Puedes configurar tu clave de forma segura en **Configuración -> Agente IA Gemini & MCP** o conectarte vía **Servidor MCP** desde Antigravity.",
             "",
             f"#### 📍 Contexto Activo: `{snapshot.get('location')}` — Zona `{snapshot.get('zone')}`",
         ]

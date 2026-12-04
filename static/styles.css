@@ -3138,3 +3138,157 @@ body {
   cursor: not-allowed;
   pointer-events: none;
 }
+
+/* AI Generated PDF Report Cards */
+.ai-pdf-card {
+  margin-top: 0.85rem;
+  padding: 0.85rem 1rem;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #fff5f5 0%, #f8fafc 100%);
+  border: 1px solid rgba(220, 38, 38, 0.25);
+  border-left: 4px solid #dc2626;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.ai-pdf-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.65rem;
+}
+
+.ai-pdf-card-title {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: #0f172a;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.ai-pdf-card-title i {
+  color: #dc2626;
+  font-size: 1rem;
+}
+
+.ai-pdf-card-meta {
+  font-size: 0.74rem;
+  color: #475569;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+
+.ai-pdf-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.15rem;
+}
+
+.ai-pdf-btn-download,
+.ai-pdf-btn-preview {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.4rem 0.8rem;
+  border-radius: 7px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.ai-pdf-btn-download {
+  background: #dc2626;
+  color: #ffffff;
+  border: 1px solid #b91c1c;
+}
+
+.ai-pdf-btn-download:hover {
+  background: #b91c1c;
+}
+
+.ai-pdf-btn-preview {
+  background: #ffffff;
+  color: #334155;
+  border: 1px solid #cbd5e1;
+}
+
+.ai-pdf-btn-preview:hover {
+  background: #f1f5f9;
+  border-color: #94a3b8;
+}
+
+.ai-msg-footer-actions {
+  margin-top: 0.65rem;
+  padding-top: 0.55rem;
+  border-top: 1px dashed #e2e8f0;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.btn-msg-export-pdf {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  padding: 0.3rem 0.68rem;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: #b91c1c;
+  background: #fff1f2;
+  border: 1px solid rgba(220, 38, 38, 0.28);
+  border-radius: 6px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: all 0.15s ease;
+}
+
+.btn-msg-export-pdf:hover {
+  background: #fee2e2;
+  border-color: #dc2626;
+}
+
+.btn-msg-export-pdf:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.ai-report-history-item {
+  padding: 0.6rem 0.75rem;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.ai-report-history-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.45rem;
+}
+
+.ai-report-history-title {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+
+.ai-report-history-meta {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+
+.ai-report-history-btns {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}

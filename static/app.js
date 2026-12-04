@@ -3935,9 +3935,37 @@ document.addEventListener('DOMContentLoaded', () => {
       const cfgModelSel = document.getElementById('cfg-gemini-model');
       const aiModelSel = document.getElementById('ai-model-selector');
 
-      if (cred.model) {
-        if (cfgModelSel) cfgModelSel.value = cred.model;
-        if (aiModelSel) aiModelSel.value = cred.model;
+      const defaultModel = cred.default_model || 'gemini-4-hydrogen';
+      if (cred.allowed_models && typeof cred.allowed_models === 'object') {
+        const entries = Object.entries(cred.allowed_models);
+        if (entries.length > 0) {
+          const iconMap = {
+            'gemini-4-hydrogen': '⚡',
+            'gemini-4-neon': '✨',
+            'gemini-4-carbon': '🧠',
+            'gemini-3.5-flash-lite': '🚀'
+          };
+          if (aiModelSel) {
+            aiModelSel.innerHTML = entries
+              .map(([id, label]) => `<option value="${escapeHtml(id)}">${iconMap[id] || '🤖'} ${escapeHtml(label)}</option>`)
+              .join('');
+          }
+          if (cfgModelSel) {
+            cfgModelSel.innerHTML = entries
+              .map(([id, label]) => `<option value="${escapeHtml(id)}">${escapeHtml(id)} — ${escapeHtml(label)}</option>`)
+              .join('');
+          }
+        }
+      }
+
+      const activeModel = cred.model || defaultModel;
+      if (cfgModelSel) {
+        cfgModelSel.value = activeModel;
+        if (!cfgModelSel.value && cfgModelSel.options.length > 0) cfgModelSel.selectedIndex = 0;
+      }
+      if (aiModelSel) {
+        aiModelSel.value = activeModel;
+        if (!aiModelSel.value && aiModelSel.options.length > 0) aiModelSel.selectedIndex = 0;
       }
 
       if (cred.has_api_key) {
@@ -4154,7 +4182,119 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  function appendAiMessage(role, headerLabel, bodyHtml, toolsUsed = []) {
+  function buildAiReportCardHtml(rep) {
+    if (!rep || !rep.download_url) return '';
+    const sevKey = String(rep.severity_key || 'info').toLowerCase();
+    const sevColors = {
+      critico: { bg: '#fee2e2', fg: '#991b1b' },
+      alto: { bg: '#ffedd5', fg: '#9a3412' },
+      medio: { bg: '#fef3c7', fg: '#92400e' },
+      saludable: { bg: '#dcfce7', fg: '#166534' },
+      info: { bg: '#e2e8f0', fg: '#334155' }
+    };
+    const sc = sevColors[sevKey] || sevColors.info;
+    const sizeText = rep.file_size_kb ? `${rep.file_size_kb} KB` : 'PDF';
+    const countsText = (rep.findings_count || rep.recommendations_count)
+      ? `<span><i class="fa-solid fa-list-check"></i> ${rep.findings_count || 0} hallazgos • ${rep.recommendations_count || 0} recomendaciones</span>`
+      : '';
+    return `
+      <div class="ai-pdf-card">
+        <div class="ai-pdf-card-head">
+          <div class="ai-pdf-card-title">
+            <i class="fa-solid fa-file-pdf"></i>
+            <span>${escapeHtml(rep.title || rep.filename)}</span>
+          </div>
+          <span class="badge" style="background:${sc.bg}; color:${sc.fg}; font-size:0.68rem; font-weight:700; flex-shrink:0;">
+            ${escapeHtml(rep.severity || 'INFORME')}
+          </span>
+        </div>
+        <div class="ai-pdf-card-meta">
+          <span><i class="fa-solid fa-file-lines"></i> <code>${escapeHtml(rep.filename)}</code> (${escapeHtml(sizeText)})</span>
+          ${rep.location ? `<span><i class="fa-solid fa-location-dot"></i> ${escapeHtml(rep.location)}${rep.zone ? ' / ' + escapeHtml(rep.zone) : ''}</span>` : ''}
+          ${countsText}
+        </div>
+        <div class="ai-pdf-actions">
+          <a href="${escapeHtml(rep.download_url)}" download="${escapeHtml(rep.filename)}" class="ai-pdf-btn-download">
+            <i class="fa-solid fa-download"></i> Descargar Informe PDF
+          </a>
+          <a href="${escapeHtml(rep.preview_url || rep.download_url)}" target="_blank" rel="noopener" class="ai-pdf-btn-preview">
+            <i class="fa-solid fa-up-right-from-square"></i> Abrir en Pestaña
+          </a>
+        </div>
+      </div>
+    `;
+  }
+
+  async function loadAiGeneratedReports() {
+    const listEl = document.getElementById('ai-reports-list');
+    const countEl = document.getElementById('ai-reports-count');
+    if (!listEl) return;
+    try {
+      const res = await fetch('/api/agent/reports?limit=15');
+      if (!res.ok) return;
+      const data = await res.json();
+      const reports = data.reports || [];
+      if (countEl) countEl.textContent = `${reports.length} archivo${reports.length === 1 ? '' : 's'}`;
+
+      if (reports.length === 0) {
+        listEl.innerHTML = `
+          <div style="padding: 0.7rem; background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 8px; font-size: 0.78rem; color: var(--text-muted);">
+            Aún no se han generado informes PDF. Pídele al agente <em>"Genera un informe PDF"</em> o usa el botón superior.
+          </div>
+        `;
+        return;
+      }
+
+      listEl.innerHTML = reports.map(rep => `
+        <div class="ai-report-history-item">
+          <div class="ai-report-history-top">
+            <div class="ai-report-history-title">
+              <i class="fa-solid fa-file-pdf" style="color:#dc2626; margin-right:0.25rem;"></i>
+              ${escapeHtml(rep.title || rep.filename)}
+            </div>
+          </div>
+          <div class="ai-report-history-meta">
+            ${escapeHtml(rep.created_at || '')} • ${escapeHtml(rep.location || '')}${rep.zone ? ' / ' + escapeHtml(rep.zone) : ''} • ${escapeHtml(String(rep.file_size_kb || 0))} KB
+          </div>
+          <div class="ai-report-history-btns">
+            <a href="${escapeHtml(rep.download_url)}" download="${escapeHtml(rep.filename)}" class="ai-pdf-btn-download" style="padding:0.24rem 0.55rem; font-size:0.72rem;">
+              <i class="fa-solid fa-download"></i> Descargar
+            </a>
+            <a href="${escapeHtml(rep.preview_url || rep.download_url)}" target="_blank" rel="noopener" class="ai-pdf-btn-preview" style="padding:0.24rem 0.55rem; font-size:0.72rem;">
+              <i class="fa-solid fa-eye"></i> Ver
+            </a>
+            <button type="button" class="btn-secondary btn-delete-ai-report" data-filename="${escapeHtml(rep.filename)}" style="padding:0.22rem 0.48rem; font-size:0.7rem; color:#ef4444; border-color:rgba(239,68,68,0.3); margin-left:auto;" title="Eliminar informe PDF">
+              <i class="fa-solid fa-trash-can"></i>
+            </button>
+          </div>
+        </div>
+      `).join('');
+
+      listEl.querySelectorAll('.btn-delete-ai-report').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const fname = btn.dataset.filename;
+          if (!fname) return;
+          try {
+            const delRes = await fetch('/api/agent/reports/delete', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ filename: fname })
+            });
+            if (delRes.ok) {
+              showToast('Informe PDF eliminado.', 'info');
+              loadAiGeneratedReports();
+            }
+          } catch (err) {
+            console.warn('Error eliminando informe PDF:', err);
+          }
+        });
+      });
+    } catch (e) {
+      console.warn('Error cargando informes PDF generados:', e);
+    }
+  }
+
+  function appendAiMessage(role, headerLabel, bodyHtml, toolsUsed = [], generatedReports = [], rawMarkdown = '', modelName = '') {
     const container = document.getElementById('ai-chat-messages');
     if (!container) return;
     const div = document.createElement('div');
@@ -4175,6 +4315,19 @@ document.addEventListener('DOMContentLoaded', () => {
       `;
     }
 
+    const reportsHtml = (Array.isArray(generatedReports) && generatedReports.length > 0)
+      ? generatedReports.map(r => buildAiReportCardHtml(r)).join('')
+      : '';
+
+    const canExportMsg = (role === 'assistant' && rawMarkdown && (!generatedReports || generatedReports.length === 0));
+    const exportFooterHtml = canExportMsg
+      ? `<div class="ai-msg-footer-actions">
+           <button type="button" class="btn-msg-export-pdf">
+             <i class="fa-solid fa-file-pdf"></i> Exportar este diagnóstico a PDF
+           </button>
+         </div>`
+      : '';
+
     div.innerHTML = `
       <div class="ai-msg-header">
         <strong>${role === 'user' ? '<i class="fa-solid fa-user-astronaut"></i> Operador / Ingeniero' : '<i class="fa-solid fa-robot"></i> ' + escapeHtml(headerLabel)}</strong>
@@ -4182,7 +4335,47 @@ document.addEventListener('DOMContentLoaded', () => {
       </div>
       ${toolsHtml}
       <div class="ai-msg-body">${bodyHtml}</div>
+      <div class="ai-msg-reports">${reportsHtml}</div>
+      ${exportFooterHtml}
     `;
+
+    if (canExportMsg) {
+      const expBtn = div.querySelector('.btn-msg-export-pdf');
+      const repSlot = div.querySelector('.ai-msg-reports');
+      if (expBtn && repSlot) {
+        expBtn.addEventListener('click', async () => {
+          expBtn.disabled = true;
+          expBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Generando PDF...';
+          try {
+            const res = await fetch('/api/agent/reports/generate', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                markdown: rawMarkdown,
+                model: modelName || ''
+              })
+            });
+            const data = await res.json();
+            if (data.status === 'success' && data.report) {
+              repSlot.innerHTML = buildAiReportCardHtml(data.report);
+              const footerEl = expBtn.closest('.ai-msg-footer-actions');
+              if (footerEl) footerEl.remove();
+              loadAiGeneratedReports();
+              showToast('Informe PDF generado y listo para descargar.', 'success');
+            } else {
+              expBtn.disabled = false;
+              expBtn.innerHTML = '<i class="fa-solid fa-file-pdf"></i> Exportar este diagnóstico a PDF';
+              showToast(data.message || 'No se pudo generar el PDF.', 'error');
+            }
+          } catch (err) {
+            expBtn.disabled = false;
+            expBtn.innerHTML = '<i class="fa-solid fa-file-pdf"></i> Exportar este diagnóstico a PDF';
+            showToast('Error generando PDF: ' + err, 'error');
+          }
+        });
+      }
+    }
+
     container.appendChild(div);
     container.scrollTop = container.scrollHeight;
     return div;
@@ -4191,18 +4384,23 @@ document.addEventListener('DOMContentLoaded', () => {
   async function sendAiPrompt(promptText, mode = 'chat') {
     const sendBtn = document.getElementById('btn-ai-send-chat');
     const auditBtn = document.getElementById('btn-ai-quick-audit');
+    const pdfBtn = document.getElementById('btn-ai-generate-pdf');
     const modelSel = document.getElementById('ai-model-selector');
-    const chosenModel = modelSel ? modelSel.value : 'gemini-3.8-flash';
+    const chosenModel = modelSel ? modelSel.value : 'gemini-4-hydrogen';
 
     appendAiMessage('user', 'Consulta Técnica', renderSimpleMarkdown(promptText));
+    const loadingMsg = mode === 'pdf_report'
+      ? `<i class="fa-solid fa-spinner fa-spin" style="color:#dc2626;"></i> Analizando telemetría en vivo (RF, Roaming, Espectro, HTTP) y compilando informe técnico en PDF...`
+      : `<i class="fa-solid fa-spinner fa-spin" style="color:#7c3aed;"></i> Consultando telemetría en vivo (RF, Roaming, Espectro, Fases HTTP) y cruzando con el contexto físico de la zona...`;
     const loadingCard = appendAiMessage(
       'assistant',
       `Analizando con ${chosenModel}...`,
-      `<i class="fa-solid fa-spinner fa-spin" style="color:#7c3aed;"></i> Consultando telemetría en vivo (RF, Roaming, Espectro, Fases HTTP) y cruzando con el contexto físico de la zona...`
+      loadingMsg
     );
 
     if (sendBtn) sendBtn.disabled = true;
     if (auditBtn) auditBtn.disabled = true;
+    if (pdfBtn) pdfBtn.disabled = true;
 
     try {
       const res = await fetch('/api/agent/chat', {
@@ -4224,12 +4422,20 @@ document.addEventListener('DOMContentLoaded', () => {
         if (data.interaction_id) {
           currentAiInteractionId = data.interaction_id;
         }
+        const genReports = Array.isArray(data.generated_reports) ? data.generated_reports : [];
         appendAiMessage(
           'assistant',
           `Agente CWNE (${data.model || chosenModel})`,
           renderSimpleMarkdown(data.response_markdown || ''),
-          data.tools_used || []
+          data.tools_used || [],
+          genReports,
+          data.response_markdown || '',
+          data.model || chosenModel
         );
+        if (genReports.length > 0) {
+          loadAiGeneratedReports();
+          showToast('Informe PDF generado y disponible para descarga.', 'success');
+        }
         if (Array.isArray(data.situational_questions)) {
           renderSituationalQuestions(data.situational_questions);
         }
@@ -4240,6 +4446,7 @@ document.addEventListener('DOMContentLoaded', () => {
     } finally {
       if (sendBtn) sendBtn.disabled = false;
       if (auditBtn) auditBtn.disabled = false;
+      if (pdfBtn) pdfBtn.disabled = false;
     }
   }
 
@@ -4403,6 +4610,21 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     }
 
+    const btnGeneratePdf = document.getElementById('btn-ai-generate-pdf');
+    if (btnGeneratePdf) {
+      btnGeneratePdf.addEventListener('click', () => {
+        sendAiPrompt(
+          'Realiza una auditoría completa de la telemetría actual (Capa 1/2 RF y Roaming, Capa 3/4 Gateway y DNS, Capa 7 Fases HTTP/TTFB y contexto físico) y genera un informe técnico profesional en formato PDF con todos los hallazgos encontrados y el plan de recomendaciones priorizadas.',
+          'pdf_report'
+        );
+      });
+    }
+
+    const btnRefreshReports = document.getElementById('btn-ai-refresh-reports');
+    if (btnRefreshReports) {
+      btnRefreshReports.addEventListener('click', () => loadAiGeneratedReports());
+    }
+
     const btnEditCtx = document.getElementById('btn-ai-edit-context');
     if (btnEditCtx) {
       btnEditCtx.addEventListener('click', () => {
@@ -4465,7 +4687,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const modelSel = document.getElementById('cfg-gemini-model');
         const apiKey = keyInput ? keyInput.value.trim() : '';
         const storage = storageSel ? storageSel.value : 'dotenv';
-        const model = modelSel ? modelSel.value : 'gemini-3.8-flash';
+        const model = modelSel ? modelSel.value : 'gemini-4-hydrogen';
 
         try {
           const res = await fetch('/api/agent/credentials', {
@@ -4546,7 +4768,8 @@ document.addEventListener('DOMContentLoaded', () => {
   async function loadAiAgentView() {
     await Promise.all([
       loadGeminiCredentialsStatus(),
-      loadZonePhysicalContext()
+      loadZonePhysicalContext(),
+      loadAiGeneratedReports()
     ]);
   }
 
@@ -4558,6 +4781,7 @@ document.addEventListener('DOMContentLoaded', () => {
     await fetchStatus();
     loadGeminiCredentialsStatus();
     loadZonePhysicalContext();
+    loadAiGeneratedReports();
     loadRoamingHistory();
     loadHttpPhasesHistory();
     loadApScanner();

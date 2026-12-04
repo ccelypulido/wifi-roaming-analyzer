@@ -222,7 +222,7 @@ def resolve_gemini_api_key(db_encrypted_value: str = "") -> Tuple[str, str]:
     return "", "none"
 
 
-def get_credentials_status(db_encrypted_value: str = "", model_name: str = "gemini-3.8-flash") -> Dict[str, Any]:
+def get_credentials_status(db_encrypted_value: str = "", model_name: str = "gemini-4-hydrogen") -> Dict[str, Any]:
     """Devuelve el estado seguro y enmascarado de las credenciales para la UI y API REST."""
     key, source = resolve_gemini_api_key(db_encrypted_value)
     source_labels = {
@@ -236,7 +236,7 @@ def get_credentials_status(db_encrypted_value: str = "", model_name: str = "gemi
         "masked_key": mask_api_key(key) if key else "",
         "source": source,
         "source_label": source_labels.get(source, source),
-        "model": model_name or "gemini-3.8-flash",
+        "model": model_name or "gemini-4-hydrogen",
         "dotenv_exists": os.path.exists(DOTENV_PATH),
         "git_protected": True,
     }

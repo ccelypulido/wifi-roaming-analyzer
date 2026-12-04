@@ -27,7 +27,7 @@ DOCS_DIR = os.path.join(PROJECT_DIR, 'docs')
 from core.oui_manager import oui_manager
 from core.ap_manager import ap_manager
 from core import probe, net_diag, secrets_manager
-from core.ai_agent import agent_runtime, ALLOWED_MODELS, PHYSICAL_CONTEXT_SCHEMA
+from core.ai_agent import agent_runtime, ALLOWED_MODELS, DEFAULT_MODEL, REPORTS_DIR, normalize_model_id, PHYSICAL_CONTEXT_SCHEMA
 from database import database
 
 # Initialize SQLite database
@@ -1136,17 +1136,19 @@ class WiFiRequestHandler(http.server.SimpleHTTPRequestHandler):
                 safe_cfg['auth_token'] = '••••••••'
             cred_status = secrets_manager.get_credentials_status(
                 cfg.get('gemini_api_key_enc', ''),
-                cfg.get('gemini_model', 'gemini-3.8-flash')
+                normalize_model_id(cfg.get('gemini_model', DEFAULT_MODEL))
             )
+            safe_cfg['gemini_model'] = cred_status['model']
             safe_cfg['gemini_credentials'] = cred_status
             self.send_json_response(safe_cfg)
         elif parsed.path == '/api/agent/credentials':
             cfg = database.get_config()
             cred_status = secrets_manager.get_credentials_status(
                 cfg.get('gemini_api_key_enc', ''),
-                cfg.get('gemini_model', 'gemini-3.8-flash')
+                normalize_model_id(cfg.get('gemini_model', DEFAULT_MODEL))
             )
             cred_status['allowed_models'] = ALLOWED_MODELS
+            cred_status['default_model'] = DEFAULT_MODEL
             cred_status['mcp_command'] = f"python3 {os.path.join(PROJECT_DIR, 'mcp_telemetry_server.py')}"
             self.send_json_response(cred_status)
         elif parsed.path == '/api/zone-context':
@@ -1170,6 +1172,41 @@ class WiFiRequestHandler(http.server.SimpleHTTPRequestHandler):
                 limit = 25
             hist = database.get_ai_diagnosis_history(location_filter=loc, zone_filter=zone, limit=limit)
             self.send_json_response({"history": hist})
+        elif parsed.path == '/api/agent/reports':
+            loc = qs.get('location', ['all'])[0]
+            try:
+                limit = int(qs.get('limit', [25])[0])
+            except Exception:
+                limit = 25
+            reports = database.get_ai_generated_reports(
+                location_filter=loc,
+                limit=max(1, min(limit, 100)),
+                reports_dir=REPORTS_DIR,
+            )
+            self.send_json_response({"reports": reports, "count": len(reports)})
+        elif parsed.path.startswith('/api/agent/reports/download/'):
+            raw_name = parsed.path[len('/api/agent/reports/download/'):]
+            safe_name = os.path.basename(raw_name)
+            if not safe_name or not re.match(r'^[A-Za-z0-9._-]+\.pdf$', safe_name):
+                self.send_json_response({"status": "error", "message": "Nombre de informe inválido"}, status=400)
+                return
+            full_path = os.path.join(REPORTS_DIR, safe_name)
+            if not os.path.isfile(full_path):
+                self.send_json_response({"status": "error", "message": "Informe PDF no encontrado"}, status=404)
+                return
+            try:
+                with open(full_path, 'rb') as pf:
+                    pdf_bytes = pf.read()
+                inline_mode = (qs.get('inline', ['0'])[0] in ('1', 'true', 'yes'))
+                disp = 'inline' if inline_mode else 'attachment'
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/pdf')
+                self.send_header('Content-Disposition', f'{disp}; filename="{safe_name}"')
+                self.send_header('Content-Length', str(len(pdf_bytes)))
+                self.end_headers()
+                self.wfile.write(pdf_bytes)
+            except Exception as e:
+                self.send_json_response({"status": "error", "message": str(e)}, status=500)
         elif parsed.path == '/api/presets':
             self.send_json_response(PRESETS)
         elif parsed.path == '/api/locations':
@@ -1591,13 +1628,14 @@ class WiFiRequestHandler(http.server.SimpleHTTPRequestHandler):
             safe_cfg.pop('gemini_api_key_enc', None)
             safe_cfg['gemini_credentials'] = secrets_manager.get_credentials_status(
                 cfg.get('gemini_api_key_enc', ''),
-                cfg.get('gemini_model', 'gemini-3.8-flash')
+                normalize_model_id(cfg.get('gemini_model', DEFAULT_MODEL))
             )
+            safe_cfg['gemini_model'] = safe_cfg['gemini_credentials']['model']
             self.send_json_response({"status": "success", "config": safe_cfg})
 
         elif parsed.path == '/api/agent/credentials':
             action = str(data.get('action', 'save')).lower()
-            model_sel = str(data.get('model') or 'gemini-3.8-flash').strip()
+            model_sel = normalize_model_id(data.get('model') or DEFAULT_MODEL)
             if model_sel in ALLOWED_MODELS:
                 database.set_config("gemini_model", model_sel)
 
@@ -1607,8 +1645,9 @@ class WiFiRequestHandler(http.server.SimpleHTTPRequestHandler):
                 cfg = database.get_config()
                 status_obj = secrets_manager.get_credentials_status(
                     cfg.get('gemini_api_key_enc', ''),
-                    cfg.get('gemini_model', 'gemini-3.8-flash')
+                    normalize_model_id(cfg.get('gemini_model', DEFAULT_MODEL))
                 )
+                status_obj['allowed_models'] = ALLOWED_MODELS
                 self.send_json_response({
                     "status": "success",
                     "message": "Credenciales locales eliminadas de .env y SQLite.",
@@ -1627,8 +1666,9 @@ class WiFiRequestHandler(http.server.SimpleHTTPRequestHandler):
             cfg = database.get_config()
             status_obj = secrets_manager.get_credentials_status(
                 cfg.get('gemini_api_key_enc', ''),
-                cfg.get('gemini_model', 'gemini-3.8-flash')
+                normalize_model_id(cfg.get('gemini_model', DEFAULT_MODEL))
             )
+            status_obj['allowed_models'] = ALLOWED_MODELS
             self.send_json_response({
                 "status": "success",
                 "message": "Configuración de Gemini actualizada de forma segura.",
@@ -1687,6 +1727,47 @@ class WiFiRequestHandler(http.server.SimpleHTTPRequestHandler):
                     "status": "error",
                     "message": str(e)
                 }, status=400)
+
+        elif parsed.path == '/api/agent/reports/generate':
+            try:
+                title = str(data.get('title', '')).strip() or None
+                md_text = str(data.get('markdown', '')).strip()
+                model_used = str(data.get('model', '')).strip() or None
+                loc = str(data.get('location', '')).strip() or None
+                zone = data.get('zone')
+                if md_text:
+                    res = agent_runtime.generate_pdf_from_markdown(
+                        markdown_text=md_text,
+                        title=title,
+                        model_used=model_used,
+                        location=loc,
+                        zone=zone,
+                    )
+                else:
+                    res = agent_runtime.tool_generate_pdf_report(
+                        title=title,
+                        model_used=model_used,
+                        location=loc,
+                        zone=zone,
+                    )
+                code = 200 if res.get("status") == "success" else 500
+                self.send_json_response(res, status=code)
+            except Exception as e:
+                self.send_json_response({"status": "error", "message": str(e)}, status=500)
+
+        elif parsed.path == '/api/agent/reports/delete':
+            safe_name = os.path.basename(str(data.get('filename', '')).strip())
+            if not safe_name or not re.match(r'^[A-Za-z0-9._-]+\.pdf$', safe_name):
+                self.send_json_response({"status": "error", "message": "Nombre de archivo inválido"}, status=400)
+                return
+            full_path = os.path.join(REPORTS_DIR, safe_name)
+            try:
+                if os.path.isfile(full_path):
+                    os.remove(full_path)
+                database.delete_ai_generated_report(safe_name)
+                self.send_json_response({"status": "success", "message": f"Informe {safe_name} eliminado."})
+            except Exception as e:
+                self.send_json_response({"status": "error", "message": str(e)}, status=500)
 
         elif parsed.path in ('/api/capture/toggle', '/api/auto-probe/toggle'):
             with state.lock:
