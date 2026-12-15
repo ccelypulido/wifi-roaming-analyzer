@@ -76,6 +76,9 @@ def init_db():
                 vendor TEXT,
                 signal_dbm INTEGER,
                 signal_pct INTEGER,
+                noise_dbm INTEGER,
+                snr_db INTEGER,
+                snr_source TEXT DEFAULT '',
                 channel INTEGER,
                 band TEXT,
                 tx_bitrate TEXT,
@@ -98,6 +101,16 @@ def init_db():
         """)
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_telemetry_loc ON telemetry_samples(location, timestamp)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_telemetry_time ON telemetry_samples(timestamp)")
+
+        # Non-destructive column migration for existing SQLite databases (SNR & Noise Floor)
+        cursor.execute("PRAGMA table_info(telemetry_samples)")
+        existing_cols = {row["name"] for row in cursor.fetchall()}
+        if "noise_dbm" not in existing_cols:
+            cursor.execute("ALTER TABLE telemetry_samples ADD COLUMN noise_dbm INTEGER")
+        if "snr_db" not in existing_cols:
+            cursor.execute("ALTER TABLE telemetry_samples ADD COLUMN snr_db INTEGER")
+        if "snr_source" not in existing_cols:
+            cursor.execute("ALTER TABLE telemetry_samples ADD COLUMN snr_source TEXT DEFAULT ''")
 
         # 2. Roaming Events
         cursor.execute("""
@@ -336,11 +349,11 @@ def save_telemetry_sample(sample: Dict[str, Any]) -> int:
             INSERT INTO telemetry_samples (
                 timestamp, created_at, location, zone,
                 interface, ssid, bssid, ap_name, vendor,
-                signal_dbm, signal_pct, channel, band,
+                signal_dbm, signal_pct, noise_dbm, snr_db, snr_source, channel, band,
                 tx_bitrate, rx_bitrate, gw_ping_ms,
                 target_url, dns_ms, tcp_ms, tls_ms, ttfb_ms, transfer_ms,
                 total_ms, cold_total_ms, status_code, is_error, error_message, response_size_bytes
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             ts, created_at, loc, zone,
             sample.get('interface'),
@@ -350,6 +363,9 @@ def save_telemetry_sample(sample: Dict[str, Any]) -> int:
             sample.get('vendor'),
             sample.get('signal_dbm', -100),
             sample.get('signal_pct', 0),
+            sample.get('noise_dbm'),
+            sample.get('snr_db'),
+            sample.get('snr_source', ''),
             sample.get('channel', 0),
             sample.get('band', 'Desconocida'),
             sample.get('tx_bitrate', 'N/A'),
@@ -712,9 +728,9 @@ def get_statistics(
                 "successful_samples": 0,
                 "error_samples": 0,
                 "uptime_percentage": 100.0,
-                "averages": {"total": 0, "dns": 0, "tcp": 0, "tls": 0, "ttfb": 0, "transfer": 0, "signal_dbm": 0, "gw_ping": 0},
-                "peaks": {"total": 0, "signal_dbm": 0, "gw_ping": 0},
-                "mins": {"total": 0, "signal_dbm": 0, "gw_ping": 0},
+                "averages": {"total": 0, "dns": 0, "tcp": 0, "tls": 0, "ttfb": 0, "transfer": 0, "signal_dbm": 0, "noise_dbm": None, "snr_db": None, "gw_ping": 0},
+                "peaks": {"total": 0, "signal_dbm": 0, "snr_db": None, "gw_ping": 0},
+                "mins": {"total": 0, "signal_dbm": 0, "snr_db": None, "gw_ping": 0},
                 "percentiles": {"p50": 0, "p90": 0, "p95": 0, "p99": 0},
                 "jitter": 0.0,
                 "roaming_count": 0
@@ -736,19 +752,32 @@ def get_statistics(
         """, params)
         row = cursor.fetchone()
 
+        # SNR & Noise Floor statistics across all RF samples in scope (independent of HTTP status)
+        cursor.execute(f"""
+            SELECT AVG(snr_db), MAX(snr_db), MIN(snr_db), AVG(noise_dbm)
+            FROM telemetry_samples {where_clause} AND snr_db IS NOT NULL
+        """, params)
+        snr_row = cursor.fetchone()
+        avg_snr = round(snr_row[0], 1) if snr_row and snr_row[0] is not None else None
+        max_snr = round(snr_row[1], 1) if snr_row and snr_row[1] is not None else None
+        min_snr = round(snr_row[2], 1) if snr_row and snr_row[2] is not None else None
+        avg_noise = round(snr_row[3], 1) if snr_row and snr_row[3] is not None else None
+
         averages = {
             "total": round(row[0] or 0, 2), "dns": round(row[1] or 0, 2), "tcp": round(row[2] or 0, 2),
             "tls": round(row[3] or 0, 2), "ttfb": round(row[4] or 0, 2), "transfer": round(row[5] or 0, 2),
-            "signal_dbm": round(row[8] or 0, 1), "gw_ping": round(row[11] or 0, 2)
+            "signal_dbm": round(row[8] or 0, 1), "noise_dbm": avg_noise, "snr_db": avg_snr, "gw_ping": round(row[11] or 0, 2)
         }
         peaks = {
             "total": round(row[6] or 0, 2),
             "signal_dbm": round(row[9] or 0, 1),
+            "snr_db": max_snr,
             "gw_ping": round(row[12] or 0, 2)
         }
         mins = {
             "total": round(row[7] or 0, 2),
             "signal_dbm": round(row[10] or 0, 1),
+            "snr_db": min_snr,
             "gw_ping": round(row[13] or 0, 2)
         }
 
@@ -1111,6 +1140,7 @@ def export_telemetry_csv(
     writer.writerow([
         "ID", "Fecha_Hora_UTC", "Timestamp", "Sede", "Zona",
         "SSID", "BSSID", "Nombre_AP", "Fabricante", "Signal_dBm", "Signal_Pct",
+        "Noise_dBm", "SNR_dB", "SNR_Fuente",
         "Canal", "Banda", "TX_Rate", "RX_Rate", "Ping_Gateway_ms",
         "Target_URL", "DNS_ms", "TCP_ms", "TLS_ms", "TTFB_ms", "Transfer_ms",
         "Total_HTTP_ms", "Cold_Total_ms", "Status_Code", "Error", "Error_Msg"
@@ -1138,6 +1168,9 @@ def export_telemetry_csv(
             writer.writerow([
                 r['id'], r['created_at'], r['timestamp'], r['location'], r['zone'],
                 r['ssid'], r['bssid'], r['ap_name'], r['vendor'], r['signal_dbm'], r['signal_pct'],
+                r['noise_dbm'] if 'noise_dbm' in r.keys() else '',
+                r['snr_db'] if 'snr_db' in r.keys() else '',
+                r['snr_source'] if 'snr_source' in r.keys() else '',
                 r['channel'], r['band'], r['tx_bitrate'], r['rx_bitrate'], r['gw_ping_ms'],
                 r['target_url'], r['dns_ms'], r['tcp_ms'], r['tls_ms'], r['ttfb_ms'], r['transfer_ms'],
                 r['total_ms'], r['cold_total_ms'], r['status_code'], r['is_error'], r['error_message']

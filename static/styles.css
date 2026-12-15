@@ -3292,3 +3292,116 @@ body {
   gap: 0.35rem;
   flex-wrap: wrap;
 }
+
+/* Dashboard SNR & Noise Floor Diagnostic Panel */
+.snr-panel {
+  margin-top: 0.65rem;
+  padding: 0.55rem 0.72rem;
+  border-radius: 9px;
+  background: #f8fafc;
+  border: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 0.42rem;
+}
+
+.snr-panel-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.6rem;
+}
+
+.snr-metric-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.snr-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.snr-val {
+  font-size: 0.92rem;
+  font-weight: 800;
+  font-family: monospace;
+  color: var(--text-primary);
+}
+
+.snr-qual-pill {
+  font-size: 0.66rem;
+  font-weight: 700;
+  padding: 0.12rem 0.45rem;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.18);
+  color: #475569;
+}
+
+.snr-metric-noise {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+
+.snr-metric-noise strong {
+  font-family: monospace;
+  color: var(--text-primary);
+}
+
+.snr-source-tag {
+  font-size: 0.64rem;
+  font-weight: 600;
+  padding: 0.1rem 0.4rem;
+  border-radius: 4px;
+  background: rgba(79, 70, 229, 0.08);
+  color: #4f46e5;
+}
+
+.snr-source-tag.measured {
+  background: rgba(16, 185, 129, 0.12);
+  color: #059669;
+}
+
+.snr-bar-track {
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+
+.snr-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #06b6d4;
+  transition: width 0.35s ease, background-color 0.25s ease;
+}
+
+.snr-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  background: rgba(255, 255, 255, 0.85);
+  pointer-events: none;
+}
+
+.scanner-snr-pill {
+  display: inline-block;
+  font-size: 0.68rem;
+  font-weight: 700;
+  font-family: monospace;
+  padding: 0.06rem 0.38rem;
+  border-radius: 4px;
+  background: rgba(6, 182, 212, 0.12);
+  color: #0e7490;
+  margin-left: 0.25rem;
+}

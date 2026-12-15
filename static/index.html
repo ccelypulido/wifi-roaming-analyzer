@@ -166,6 +166,10 @@
             <i class="fa-solid fa-bolt"></i>
             <span id="header-ping">-- ms</span>
           </div>
+          <div id="header-snr-badge" class="badge" title="Relación Señal a Ruido (SNR en dB) y Piso de Ruido">
+            <i class="fa-solid fa-wave-square"></i>
+            <span id="header-snr">SNR -- dB</span>
+          </div>
           <div id="header-app-badge" class="badge" title="Latencia HTTP hacia la URL de prueba activa">
             <i class="fa-solid fa-globe"></i>
             <span id="header-app-latency" class="text-truncate" style="max-width: 110px;">-- ms</span>
@@ -273,6 +277,27 @@
               <div class="rating-badge-container">
                 <span id="rating-pill" class="rating-pill"
                   style="background: var(--accent-emerald);">Calculando...</span>
+              </div>
+
+              <!-- Live SNR & Noise Floor Diagnostic Strip -->
+              <div class="snr-panel" id="dashboard-snr-panel" title="Relación Señal a Ruido (SNR = RSSI - Piso de Ruido). Referencia CWNE: >=25 dB óptimo para VoIP/PDA, >=40 dB excelente.">
+                <div class="snr-panel-top">
+                  <div class="snr-metric-main">
+                    <span class="snr-label"><i class="fa-solid fa-wave-square"></i> SNR</span>
+                    <strong id="snr-value-val" class="snr-val">-- dB</strong>
+                    <span id="snr-quality-pill" class="snr-qual-pill">Sin datos</span>
+                  </div>
+                  <div class="snr-metric-noise">
+                    <span>Ruido: <strong id="noise-floor-val">-- dBm</strong></span>
+                    <span id="snr-source-tag" class="snr-source-tag">--</span>
+                  </div>
+                </div>
+                <div class="snr-bar-track">
+                  <div id="snr-bar-fill" class="snr-bar-fill" style="width: 0%;"></div>
+                  <span class="snr-tick" style="left: 30%;" title="15 dB: Mínimo datos"></span>
+                  <span class="snr-tick" style="left: 50%;" title="25 dB: Óptimo VoIP/WMS"></span>
+                  <span class="snr-tick" style="left: 80%;" title="40 dB: Excelente"></span>
+                </div>
               </div>
 
               <p id="rating-recommendation" class="rating-recommendation">
@@ -453,6 +478,10 @@
                   </button>
                   <span class="badge"
                     style="color: var(--accent-cyan); background: rgba(79, 70, 229, 0.08); font-size: 0.75rem;">● Señal
+                    (dBm)</span>
+                  <span class="badge"
+                    style="color: #d97706; background: rgba(245, 158, 11, 0.12); font-size: 0.75rem;"
+                    title="Piso de Ruido RF (dBm) — La diferencia entre Señal y Ruido corresponde al SNR (dB)">┅ Ruido
                     (dBm)</span>
                   <span class="badge"
                     style="color: var(--accent-emerald); background: rgba(5, 150, 105, 0.08); font-size: 0.75rem;">● App
@@ -1083,6 +1112,10 @@
             <div class="stat-box">
               <div class="stat-box-label">Señal Media (dBm)</div>
               <div id="stat-avg-dbm" class="stat-box-val">-- dBm</div>
+            </div>
+            <div class="stat-box" id="stat-box-snr" title="Relación Señal a Ruido promedio en el rango seleccionado">
+              <div class="stat-box-label">SNR Promedio (dB)</div>
+              <div id="stat-avg-snr" class="stat-box-val" style="color: var(--accent-cyan);">-- dB</div>
             </div>
             <div class="stat-box">
               <div class="stat-box-label">Eventos de Roaming</div>

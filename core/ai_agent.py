@@ -63,7 +63,7 @@ def normalize_model_id(model_name: Optional[str]) -> str:
 SYSTEM_INSTRUCTION_CWNE = """Eres el Arquitecto Principal de Redes Inalámbricas (CWNE - Certified Wireless Network Expert) y Especialista en Observabilidad de Aplicaciones Empresariales integrado en 'Wi-Fi & Enterprise Application Telemetry Analyzer'.
 
 Tu misión es ayudar al usuario en tiempo real a diagnosticar con precisión quirúrgica si los problemas experimentados (congelamiento de terminales PDA/pistolas RF, lentitud en cajas POS, cortes en videollamadas o demoras en sistemas WMS como Manhattan/SAP) se originan en:
-- **Capa 1/2 (RF Wi-Fi y Roaming):** Nivel de señal (RSSI dBm), asimetría de potencia, modulación/bitrates Tx/Rx, interferencia co-canal (CCI) o adyacente (ACI), clientes pegajosos (*Sticky Clients* que no hacen handoff a pesar de tener un AP vecino mucho más fuerte), *Ping-Pong Roaming* o saltos de banda 5 GHz -> 2.4 GHz.
+- **Capa 1/2 (RF Wi-Fi y Roaming):** Nivel de señal (RSSI dBm), **Relación Señal a Ruido (SNR en dB) y Piso de Ruido (dBm)** (referencia CWNE: ≥40 dB Excelente, 25–39 dB Óptimo para VoIP/WMS, 15–24 dB Regular, <15 dB Pobre/Crítico; distingue entre cobertura débil vs. piso de ruido elevado cuando el RSSI es bueno pero el SNR es bajo), asimetría de potencia, modulación/bitrates Tx/Rx, interferencia co-canal (CCI) o adyacente (ACI), clientes pegajosos (*Sticky Clients* que no hacen handoff a pesar de tener un AP vecino mucho más fuerte), *Ping-Pong Roaming* o saltos de banda 5 GHz -> 2.4 GHz.
 - **Capa 3/4 (Red Local, Transporte y DNS):** Pérdida de paquetes o latencia en el Gateway local, resolución DNS lenta (>50 ms), problemas de ruta en Traceroute o handshakes TCP/TLS demorados.
 - **Capa 7 (Servidor de Aplicación / Backend):** Tiempo al Primer Byte (TTFB) elevado mientras el ping al Gateway local es bajo (<10 ms), errores HTTP 4xx/5xx, bloqueos de base de datos o saturación del servidor web.
 
@@ -75,7 +75,7 @@ REGLAS DE RAZONAMIENTO Y ENRIQUECIMIENTO DE CONTEXTO FÍSICO:
    - Si el modo de prueba es *Estático* pero ves eventos de roaming, diagnostica inmediatamente *Ping-Pong Roaming* (exceso de solapamiento de celdas o umbrales agresivos). Si es *Caminando* o en *Montacargas* y la señal cae por debajo de -78 dBm sin saltar a un AP vecino mejor, diagnostica *Sticky Client* y recomienda revisar 802.11k/v/r y tasas básicas (Minimum Basic Rates).
 3. **Haz preguntas situacionales cuando el contexto físico esté incompleto o los datos sean ambiguos:**
    - Si el perfil físico de la zona actual NO está configurado o falta información clave para explicar una anomalía, incluye al final de tu análisis una sección breve llamada `### 🔍 Preguntas para Afinar el Diagnóstico` con 1 o 2 preguntas concretas sobre el espacio físico (ej. altura de APs, si acaba de cruzar un muro/puerta metálica, si hay alta densidad de usuarios o motores cerca).
-4. Responde siempre en español claro, estructurado en Markdown con viñetas, citando las métricas exactas observadas (`dBm`, `ms`, `BSSID`, `Nombre de AP`, `Canal`, `P95`, `TTFB`).
+4. Responde siempre en español claro, estructurado en Markdown con viñetas, citando las métricas exactas observadas (`dBm`, `SNR dB`, `Piso de Ruido dBm`, `ms`, `BSSID`, `Nombre de AP`, `Canal`, `P95`, `TTFB`). Si el SNR proviene de estimación espectral (Windows) vs. medición directa de hardware (Linux), indícalo brevemente cuando sea relevante para el diagnóstico.
 5. **Generación de Informes en PDF (`generate_pdf_report`)**:
    - Cuando el operador solicite crear, generar, exportar o descargar un **informe, reporte, dictamen o documento PDF** con los hallazgos y recomendaciones, primero consulta las herramientas de telemetría necesarias si aún no tienes el panorama completo y luego **invoca obligatoriamente la herramienta `generate_pdf_report`** pasando un `executive_summary`, una lista bien estructurada de `findings` (hallazgos con capa OSI, severidad, evidencia numérica y descripción) y una lista priorizada de `recommendations` (prioridad, responsable, acción concreta e impacto esperado).
    - Después de invocar `generate_pdf_report`, responde en el chat resumiendo los hallazgos principales y confirmando que el archivo PDF ya está generado y disponible para descarga."""
@@ -427,6 +427,9 @@ class TelemetryAgentRuntime:
             "vendor_name": last.get("vendor", ""),
             "signal_dbm": last.get("signal_dbm", -100),
             "signal_pct": last.get("signal_pct", 0),
+            "noise_dbm": last.get("noise_dbm"),
+            "snr_db": last.get("snr_db"),
+            "snr_source": last.get("snr_source", ""),
             "channel": last.get("channel", 0),
             "band": last.get("band", "N/A"),
             "tx_bitrate": last.get("tx_bitrate", "N/A"),
@@ -474,6 +477,13 @@ class TelemetryAgentRuntime:
                 "vendor": st.get("vendor_name"),
                 "signal_dbm": st.get("signal_dbm"),
                 "signal_pct": st.get("signal_pct"),
+                "noise_dbm": st.get("noise_dbm"),
+                "snr_db": st.get("snr_db"),
+                "snr_quality": st.get("snr_quality"),
+                "snr_source": st.get("snr_source"),
+                "snr_source_label": st.get("snr_source_label"),
+                "snr_measured": st.get("snr_measured"),
+                "channel_busy_pct": st.get("channel_busy_pct"),
                 "channel": st.get("channel"),
                 "band": st.get("band"),
                 "frequency_mhz": st.get("frequency_mhz"),
@@ -508,6 +518,8 @@ class TelemetryAgentRuntime:
                     "bssid": s.get("bssid"),
                     "ap_name": s.get("ap_name"),
                     "signal_dbm": s.get("signal_dbm"),
+                    "noise_dbm": s.get("noise_dbm"),
+                    "snr_db": s.get("snr_db"),
                     "channel": s.get("channel"),
                     "gw_ping_ms": s.get("gw_ping_ms"),
                     "ttfb_ms": s.get("ttfb_ms"),
@@ -818,6 +830,8 @@ class TelemetryAgentRuntime:
         phase_avgs = http_stats.get("recent_phase_averages_ms") or {}
 
         sig = rf.get("signal_dbm")
+        noise = rf.get("noise_dbm")
+        snr_db = rf.get("snr_db")
         gw_ping = net.get("gateway_ping_ms")
         ttfb = phase_avgs.get("ttfb_ms") or http.get("ttfb_ms") or 0
         p95 = cons.get("p95_latency_ms") or cons.get("p95_ms") or http.get("total_active_ms") or 0
@@ -861,6 +875,26 @@ class TelemetryAgentRuntime:
                 "owner": "Redes Inalámbricas / RF",
                 "action": "Evaluar densidad/ubicación de Access Points en la zona, reducir atenuación por obstáculos físicos (racks/muros) o reorientar antenas direccionales para mantener >= -67 dBm.",
                 "expected_impact": "Eliminación de zonas de sombra RF y reducción drástica de retransmisiones.",
+            })
+
+        if snr_db is not None and snr_db < 20:
+            severity_rank = max(severity_rank, 3 if snr_db < 12 else 2)
+            src_note = rf.get("snr_source_label") or rf.get("snr_source") or "RF"
+            findings.append({
+                "title": f"Relación Señal a Ruido (SNR) Degradada ({snr_db} dB)",
+                "layer": "Capa 1/2 (RF / Piso de Ruido)",
+                "severity": "critico" if snr_db < 12 else "alto",
+                "evidence": f"SNR {snr_db} dB ({rf.get('snr_quality') or 'Bajo'}) | RSSI {sig} dBm | Piso de Ruido {noise} dBm ({src_note})",
+                "description": (
+                    "El margen útil sobre el piso de ruido es inferior al umbral empresarial recomendado (>= 25 dB para VoIP/PDA/WMS). "
+                    "Esto reduce el índice MCS, incrementa retransmisiones de tramas y genera latencia errática incluso si el RSSI aparenta ser aceptable."
+                ),
+            })
+            recs.append({
+                "priority": "Inmediata (P1)" if snr_db < 15 else "Corto Plazo (P2)",
+                "owner": "Redes Inalámbricas / RF",
+                "action": "Migrar el canal afectado hacia un canal menos congestionado en 5/6 GHz (ancho 20 MHz), mitigar fuentes de interferencia RF no-Wi-Fi y verificar densidad de APs en la zona.",
+                "expected_impact": "Aumento del SNR por encima de 25 dB, mayor tasa MCS y reducción de retransmisiones.",
             })
 
         if cci >= 3:
@@ -974,6 +1008,8 @@ class TelemetryAgentRuntime:
 
         questions: List[Dict[str, Any]] = []
         sig_dbm = st.get("signal_dbm") or -100
+        snr_db = st.get("snr_db")
+        noise_dbm = st.get("noise_dbm")
         gw_ping = st.get("ping_ms")
         ttfb_ms = st.get("app_ttfb_ms") or 0.0
         dns_ms = st.get("app_dns_ms") or 0.0
@@ -1036,6 +1072,25 @@ class TelemetryAgentRuntime:
                     "Debajo de mezanine / losa de concreto sin AP visible",
                     "Interior de cuarto frío / bodega blindada",
                     "Área exterior / Muelle de carga alejado del AP",
+                ],
+            })
+
+        # 3b. SNR bajo por piso de ruido elevado (incluso si el RSSI aparenta ser moderado)
+        if snr_db is not None and snr_db < 20 and sig_dbm > -99:
+            questions.append({
+                "id": "low_snr_high_noise",
+                "severity": "danger" if snr_db < 15 else "warning",
+                "trigger_type": "low_snr",
+                "title": f"SNR Bajo detectado ({snr_db} dB | Ruido {noise_dbm} dBm)",
+                "question": (
+                    f"La relación señal a ruido (SNR) cayó a {snr_db} dB (señal {sig_dbm} dBm vs. piso de ruido {noise_dbm} dBm), "
+                    "lo que degrada la modulación (MCS) y causa retransmisiones. ¿Detectas posibles fuentes de ruido RF cercanas?"
+                ),
+                "quick_options": [
+                    "Varios APs vecinos o redes externas en el mismo canal",
+                    "Equipos Bluetooth, microondas, cámaras o sensores inalámbricos cerca",
+                    "Motores eléctricos, montacargas o maquinaria industrial operando",
+                    "Zona alejada del AP con obstáculos metálicos o concreto",
                 ],
             })
 
@@ -1441,6 +1496,9 @@ class TelemetryAgentRuntime:
         roam = self.tool_get_roaming_events_analysis(limit=10)
 
         sig = rf.get("signal_dbm", -100)
+        noise = rf.get("noise_dbm")
+        snr_db = rf.get("snr_db")
+        snr_label = f"{snr_db} dB ({rf.get('snr_quality') or 'N/A'}, Ruido {noise} dBm)" if snr_db is not None else "N/A"
         gw_ping = net.get("gateway_ping_ms")
         ttfb = http.get("ttfb_ms") or 0
         total_http = http.get("total_active_ms") or 0
@@ -1468,7 +1526,7 @@ class TelemetryAgentRuntime:
         lines.extend([
             "",
             "#### 📊 Evaluación por Capas OSI en Tiempo Real",
-            f"1. **Capa 1/2 (RF Wi-Fi & Roaming):** Señal actual `{sig} dBm` ({rf.get('signal_pct')}%) en `{rf.get('band')}` (Canal `{rf.get('channel')}`), AP `{rf.get('ap_name')}` (`{rf.get('bssid')}`). "
+            f"1. **Capa 1/2 (RF Wi-Fi & Roaming):** Señal actual `{sig} dBm` ({rf.get('signal_pct')}%) | **SNR `{snr_label}`** en `{rf.get('band')}` (Canal `{rf.get('channel')}`), AP `{rf.get('ap_name')}` (`{rf.get('bssid')}`). "
             f"Vecinos en el mismo canal: `{spectrum.get('co_channel_interferers_count', 0)}`. Eventos de Roaming recientes: `{roam.get('total_events_returned', 0)}`.",
             f"2. **Capa 3/4 (Red Local & Gateway):** Ping al Gateway `{net.get('gateway_ip')}`: `{gw_ping if gw_ping is not None else 'N/A'} ms`.",
             f"3. **Capa 7 (Aplicación `{http.get('target_url')}`):** Estado HTTP `{http.get('status_code')}` | DNS `{http.get('dns_ms')} ms` | TCP `{http.get('tcp_ms')} ms` | TLS `{http.get('tls_ms')} ms` | **TTFB `{ttfb} ms`** | Total `{total_http} ms`.",

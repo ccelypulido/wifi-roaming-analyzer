@@ -54,6 +54,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const btnHeaderBssid = document.getElementById('btn-header-bssid');
   const headerBssid = document.getElementById('header-bssid');
   const headerPing = document.getElementById('header-ping');
+  const headerSnrBadge = document.getElementById('header-snr-badge');
+  const headerSnr = document.getElementById('header-snr');
   const headerAppLatency = document.getElementById('header-app-latency');
   const headerAppBadge = document.getElementById('header-app-badge');
   const headerAuthBadge = document.getElementById('header-auth-badge');
@@ -342,6 +344,12 @@ document.addEventListener('DOMContentLoaded', () => {
   const gaugeScore = document.getElementById('gauge-score');
   const ratingPill = document.getElementById('rating-pill');
   const signalDbmPill = document.getElementById('signal-dbm-pill');
+  const snrValueVal = document.getElementById('snr-value-val');
+  const snrQualityPill = document.getElementById('snr-quality-pill');
+  const noiseFloorVal = document.getElementById('noise-floor-val');
+  const snrSourceTag = document.getElementById('snr-source-tag');
+  const snrBarFill = document.getElementById('snr-bar-fill');
+  const dashboardSnrPanel = document.getElementById('dashboard-snr-panel');
   const ratingRecommendation = document.getElementById('rating-recommendation');
 
   // Card 2: Connected AP
@@ -448,6 +456,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const statP99 = document.getElementById('stat-p99');
   const statJitter = document.getElementById('stat-jitter');
   const statAvgDbm = document.getElementById('stat-avg-dbm');
+  const statAvgSnr = document.getElementById('stat-avg-snr');
+  const statBoxSnr = document.getElementById('stat-box-snr');
   const statRoamingCount = document.getElementById('stat-roaming-count');
   const statsStartDate = document.getElementById('stats-start-date');
   const statsEndDate = document.getElementById('stats-end-date');
@@ -545,6 +555,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const maxDataPoints = 40;
   const timeLabels = [];
   const signalData = [];
+  const noiseData = [];
+  const snrData = [];
   const appLatencyData = [];
   const pingData = [];
 
@@ -561,6 +573,18 @@ document.addEventListener('DOMContentLoaded', () => {
           borderWidth: 2.2,
           tension: 0.3,
           fill: true,
+          yAxisID: 'ySignal'
+        },
+        {
+          label: 'Piso de Ruido (dBm)',
+          data: noiseData,
+          borderColor: '#f59e0b',
+          backgroundColor: 'transparent',
+          borderWidth: 1.7,
+          borderDash: [5, 4],
+          pointRadius: 0,
+          tension: 0.25,
+          fill: false,
           yAxisID: 'ySignal'
         },
         {
@@ -601,7 +625,18 @@ document.addEventListener('DOMContentLoaded', () => {
           bodyFont: { family: 'Outfit', size: 12 },
           borderColor: '#334155',
           borderWidth: 1,
-          padding: 10
+          padding: 10,
+          callbacks: {
+            afterBody: (items) => {
+              if (!items || !items.length) return '';
+              const idx = items[0].dataIndex;
+              const snrVal = snrData[idx];
+              if (snrVal !== null && snrVal !== undefined) {
+                return `SNR (Señal/Ruido): ${snrVal} dB`;
+              }
+              return '';
+            }
+          }
         }
       },
       scales: {
@@ -684,7 +719,13 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // --- Recommendations ---
-  function getRecommendationText(score, dbm, pingMs, appMs) {
+  function getRecommendationText(score, dbm, pingMs, appMs, snrDb = null, noiseDbm = null) {
+    if (snrDb !== null && snrDb !== undefined && snrDb < 15 && dbm > -99) {
+      return `🔴 SNR crítico (${snrDb} dB, ruido ${noiseDbm ?? '--'} dBm). Alto nivel de interferencia o piso de ruido RF; revisa saturación de canal y fuentes de ruido cercanas.`;
+    }
+    if (snrDb !== null && snrDb !== undefined && snrDb < 20 && dbm >= -72) {
+      return `🟠 Ruido RF elevado: aunque la señal es ${dbm} dBm, el SNR es solo ${snrDb} dB (ruido ${noiseDbm ?? '--'} dBm). Posibles retransmisiones y caída de velocidad MCS.`;
+    }
     if (appMs !== null && appMs > 400 && dbm >= -65) {
       return "⚠️ Señal Wi-Fi excelente pero latencia HTTP elevada. La demora no proviene del enlace inalámbrico; investiga el servidor, DNS o enlace WAN.";
     }
@@ -1162,6 +1203,24 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     headerPing.textContent = data.ping_ms !== null ? `${data.ping_ms} ms` : 'Timeout';
 
+    if (headerSnr && headerSnrBadge) {
+      if (data.snr_db !== null && data.snr_db !== undefined) {
+        const snrColor = data.snr_color || '#06b6d4';
+        headerSnr.textContent = `SNR ${data.snr_db} dB`;
+        headerSnrBadge.style.color = snrColor;
+        headerSnrBadge.style.background = hexToRgba(snrColor, 0.13);
+        const busyExtra = (data.channel_busy_pct !== null && data.channel_busy_pct !== undefined)
+          ? ` | Ocupación Canal: ${data.channel_busy_pct}%`
+          : '';
+        headerSnrBadge.title = `SNR: ${data.snr_db} dB (${data.snr_quality || ''}) | Señal: ${data.signal_dbm} dBm | Piso de Ruido: ${data.noise_dbm ?? '--'} dBm | ${data.snr_source_label || ''}${busyExtra}`;
+      } else {
+        headerSnr.textContent = 'SNR -- dB';
+        headerSnrBadge.style.color = '#94a3b8';
+        headerSnrBadge.style.background = 'rgba(148, 163, 184, 0.12)';
+        headerSnrBadge.title = 'Sin datos activos de SNR';
+      }
+    }
+
     if (data.app_latency_ms !== null && data.app_latency_ms !== undefined) {
       if (data.app_is_error) {
         headerAppLatency.textContent = `Fallo (${data.app_status_code || 'ERR'})`;
@@ -1195,12 +1254,57 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     }
 
-    // 2. Card 1: Gauge & Signal
+    // 2. Card 1: Gauge, Signal & SNR
     updateGauge(data.rating_score, data.rating_color);
     signalDbmPill.textContent = `${data.signal_dbm} dBm (${data.signal_pct}%)`;
     ratingPill.textContent = data.rating_text;
     ratingPill.style.background = data.rating_color;
-    ratingRecommendation.textContent = getRecommendationText(data.rating_score, data.signal_dbm, data.ping_ms, data.app_latency_ms);
+    ratingRecommendation.textContent = getRecommendationText(
+      data.rating_score, data.signal_dbm, data.ping_ms, data.app_latency_ms, data.snr_db, data.noise_dbm
+    );
+
+    if (snrValueVal) {
+      if (data.snr_db !== null && data.snr_db !== undefined) {
+        const sc = data.snr_color || '#06b6d4';
+        snrValueVal.textContent = `${data.snr_db} dB`;
+        snrValueVal.style.color = sc;
+        if (snrQualityPill) {
+          snrQualityPill.textContent = data.snr_quality || 'OK';
+          snrQualityPill.style.background = hexToRgba(sc, 0.15);
+          snrQualityPill.style.color = sc;
+        }
+        if (noiseFloorVal) {
+          noiseFloorVal.textContent = data.noise_dbm !== null && data.noise_dbm !== undefined ? `${data.noise_dbm} dBm` : '-- dBm';
+        }
+        if (snrSourceTag) {
+          snrSourceTag.textContent = data.snr_measured ? 'Medido HW' : 'Estimado RF';
+          snrSourceTag.classList.toggle('measured', Boolean(data.snr_measured));
+          snrSourceTag.title = data.snr_source_label || '';
+        }
+        if (snrBarFill) {
+          const pctBar = Math.max(4, Math.min(100, Math.round((Number(data.snr_db) / 50) * 100)));
+          snrBarFill.style.width = `${pctBar}%`;
+          snrBarFill.style.background = sc;
+        }
+        if (dashboardSnrPanel) {
+          dashboardSnrPanel.title = `SNR: ${data.snr_db} dB (${data.snr_quality}) | RSSI: ${data.signal_dbm} dBm | Piso de Ruido: ${data.noise_dbm ?? '--'} dBm | Fuente: ${data.snr_source_label || ''}`;
+        }
+      } else {
+        snrValueVal.textContent = '-- dB';
+        snrValueVal.style.color = '#64748b';
+        if (snrQualityPill) {
+          snrQualityPill.textContent = 'Sin datos';
+          snrQualityPill.style.background = 'rgba(148, 163, 184, 0.18)';
+          snrQualityPill.style.color = '#64748b';
+        }
+        if (noiseFloorVal) noiseFloorVal.textContent = '-- dBm';
+        if (snrSourceTag) {
+          snrSourceTag.textContent = '--';
+          snrSourceTag.classList.remove('measured');
+        }
+        if (snrBarFill) snrBarFill.style.width = '0%';
+      }
+    }
 
     // 3. Card 2: Connected AP
     bandBadge.textContent = data.band || '-- GHz';
@@ -1257,12 +1361,16 @@ document.addEventListener('DOMContentLoaded', () => {
       const nowStr = formatLocalTime(new Date());
       timeLabels.push(nowStr);
       signalData.push(data.signal_dbm);
+      noiseData.push(data.noise_dbm !== null && data.noise_dbm !== undefined ? data.noise_dbm : null);
+      snrData.push(data.snr_db !== null && data.snr_db !== undefined ? data.snr_db : null);
       pingData.push(data.ping_ms !== null ? data.ping_ms : null);
       appLatencyData.push(data.app_latency_ms !== null && !data.app_is_error ? data.app_latency_ms : null);
 
       if (timeLabels.length > maxDataPoints) {
         timeLabels.shift();
         signalData.shift();
+        noiseData.shift();
+        snrData.shift();
         pingData.shift();
         appLatencyData.shift();
       }
@@ -1835,6 +1943,10 @@ document.addEventListener('DOMContentLoaded', () => {
         ? Number(ap.signal_dbm)
         : Math.round((sigPct / 2) - 100);
       const sigColor = sigDbm >= -65 ? 'var(--accent-emerald)' : (sigDbm >= -75 ? 'var(--accent-amber)' : 'var(--accent-rose)');
+      const apSnr = (ap.snr_db !== undefined && ap.snr_db !== null) ? Number(ap.snr_db) : null;
+      const snrBadgeHtml = apSnr !== null
+        ? `<span class="scanner-snr-pill" title="SNR estimado respecto al piso de ruido actual">SNR ${apSnr} dB</span>`
+        : '';
 
       return `
         <tr style="${ap.active ? 'background: rgba(6, 182, 212, 0.08);' : ''}">
@@ -1858,7 +1970,7 @@ document.addEventListener('DOMContentLoaded', () => {
             <div class="signal-cell-wrap">
               <div class="signal-cell-top">
                 <span style="font-weight: 800; font-family: monospace; color: ${sigColor}; font-size: 0.86rem;">
-                  ${sigDbm} dBm
+                  ${sigDbm} dBm ${snrBadgeHtml}
                 </span>
                 <span style="font-size: 0.75rem; font-weight: 600; color: var(--text-muted);">
                   ${sigPct}%
@@ -2870,6 +2982,19 @@ document.addEventListener('DOMContentLoaded', () => {
       statP99.textContent = `${s.percentiles?.p99 || 0} ms`;
       statJitter.textContent = `${s.jitter || 0} ms`;
       statAvgDbm.textContent = s.averages?.signal_dbm ? `${s.averages.signal_dbm} dBm` : '--';
+      if (statAvgSnr) {
+        const avgSnr = s.averages?.snr_db;
+        if (avgSnr !== null && avgSnr !== undefined) {
+          statAvgSnr.textContent = `${avgSnr} dB`;
+          statAvgSnr.style.color = avgSnr >= 25 ? 'var(--accent-emerald)' : (avgSnr >= 15 ? 'var(--accent-amber)' : 'var(--accent-rose)');
+          if (statBoxSnr) {
+            statBoxSnr.title = `SNR Promedio: ${avgSnr} dB | Mín: ${s.mins?.snr_db ?? '--'} dB | Máx: ${s.peaks?.snr_db ?? '--'} dB | Piso Ruido Prom: ${s.averages?.noise_dbm ?? '--'} dBm`;
+          }
+        } else {
+          statAvgSnr.textContent = '-- dB';
+          statAvgSnr.style.color = 'var(--text-muted)';
+        }
+      }
       statRoamingCount.textContent = s.roaming_count || 0;
     } catch (e) {
       console.error("Error cargando estadísticas:", e);

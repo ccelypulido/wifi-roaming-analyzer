@@ -220,9 +220,13 @@ def _build_report_html(report_data: Dict[str, Any]) -> str:
     # KPI values
     sig_dbm = rf.get("signal_dbm")
     sig_pct = rf.get("signal_pct")
+    snr_db = rf.get("snr_db")
+    noise_dbm = rf.get("noise_dbm")
+    snr_qual = rf.get("snr_quality") or ""
     sig_str = f"{_fmt_num(sig_dbm, ' dBm')} ({_fmt_num(sig_pct, '%')})" if sig_dbm is not None else "N/A"
+    snr_kpi_str = f"SNR {_fmt_num(snr_db, ' dB')} ({snr_qual})" if snr_db is not None else "SNR N/A"
     ap_str = rf.get("ap_name") or rf.get("bssid") or "N/A"
-    band_ch = f"{rf.get('band') or 'N/A'} • Canal {rf.get('channel') or 'N/A'}"
+    band_ch = f"{rf.get('band') or 'N/A'} • Canal {rf.get('channel') or 'N/A'} • {snr_kpi_str}"
 
     gw_ping_str = _fmt_num(net.get("gateway_ping_ms"), " ms")
     gw_ip_str = str(net.get("gateway_ip") or "N/A")
@@ -328,6 +332,11 @@ def _build_report_html(report_data: Dict[str, Any]) -> str:
         ("SSID / BSSID Activo", f"{rf.get('ssid') or 'N/A'} / {rf.get('bssid') or 'N/A'}"),
         ("Access Point / Fabricante", f"{ap_str} ({rf.get('vendor') or 'N/A'})"),
         ("Señal RF / Banda / Canal", f"{sig_str} — {band_ch}"),
+        (
+            "SNR / Piso de Ruido",
+            f"SNR: {_fmt_num(snr_db, ' dB')} ({snr_qual or 'N/A'}) | Piso de Ruido: {_fmt_num(noise_dbm, ' dBm')} | "
+            f"Origen: {rf.get('snr_source_label') or rf.get('snr_source') or 'N/A'}"
+        ),
         ("Bitrates Tx / Rx", f"{rf.get('tx_bitrate') or 'N/A'} / {rf.get('rx_bitrate') or 'N/A'}"),
         ("Gateway IP / Ping Local", f"{gw_ip_str} — {gw_ping_str}"),
         ("URL Objetivo Sonda HTTP", str(http_latest.get("target_url") or http_stats.get("target_url") or "N/A")),
@@ -1134,6 +1143,7 @@ def _render_pdf_pure_python(report_data: Dict[str, Any], output_pdf_path: str) -
     pdf.add_kv_pairs([
         ("SSID / AP / BSSID", f"{rf.get('ssid') or 'N/A'} | {rf.get('ap_name') or 'N/A'} ({rf.get('bssid') or 'N/A'})"),
         ("Señal RF / Banda / Canal", f"{_fmt_num(rf.get('signal_dbm'), ' dBm')} ({_fmt_num(rf.get('signal_pct'), '%')}) | {rf.get('band') or 'N/A'} Ch {rf.get('channel') or 'N/A'}"),
+        ("SNR / Piso de Ruido", f"SNR: {_fmt_num(rf.get('snr_db'), ' dB')} ({rf.get('snr_quality') or 'N/A'}) | Ruido: {_fmt_num(rf.get('noise_dbm'), ' dBm')} ({rf.get('snr_source_label') or 'N/A'})"),
         ("Gateway Local / Ping", f"{net.get('gateway_ip') or 'N/A'} | {_fmt_num(net.get('gateway_ping_ms'), ' ms')}"),
         (
             "HTTP Sonda / Percentiles",

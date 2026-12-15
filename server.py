@@ -26,7 +26,7 @@ DOCS_DIR = os.path.join(PROJECT_DIR, 'docs')
 
 from core.oui_manager import oui_manager
 from core.ap_manager import ap_manager
-from core import probe, net_diag, secrets_manager
+from core import probe, net_diag, secrets_manager, snr_engine
 from core.ai_agent import agent_runtime, ALLOWED_MODELS, DEFAULT_MODEL, REPORTS_DIR, normalize_model_id, PHYSICAL_CONTEXT_SCHEMA
 from database import database
 
@@ -236,6 +236,7 @@ def parse_windows_interface(output, target_iface=None):
         "ssid": None,
         "signal_pct": 0,
         "signal_dbm": -100,
+        "hardware_noise_dbm": None,
         "freq_mhz": 0,
         "channel": 0,
         "band": "Desconocida",
@@ -276,6 +277,17 @@ def parse_windows_interface(output, target_iface=None):
     if sig_m:
         res["signal_pct"] = int(sig_m.group(1))
         res["signal_dbm"] = int((res["signal_pct"] / 2.0) - 100)
+
+    # Priorizar RSSI real de hardware en dBm (Windows 11 netsh 'Rssi' o wlanapi.dll) y ruido si el driver lo reporta
+    hw_rssi, hw_noise = snr_engine.parse_windows_netsh_rssi_and_noise(target_block)
+    if hw_rssi is not None:
+        res["signal_dbm"] = hw_rssi
+    elif res["bssid"]:
+        native_rssi = snr_engine.get_windows_native_rssi()
+        if native_rssi is not None:
+            res["signal_dbm"] = native_rssi
+    if hw_noise is not None:
+        res["hardware_noise_dbm"] = hw_noise
 
     # Filtrar la sección anidada de 'Puntos de acceso colocados' para evitar falsos positivos
     # en la lectura de la Banda y Canal de la interfaz activa
@@ -448,8 +460,8 @@ def parse_windows_networks(output, current_ssid=None):
     combined_aps.update(primary_aps)
     return list(combined_aps.values())
 
-def calculate_rating(signal_dbm, ping_ms):
-    """Calcula calificación y color del enlace Wi-Fi"""
+def calculate_rating(signal_dbm, ping_ms, snr_db=None):
+    """Calcula calificación y color del enlace Wi-Fi integrando RSSI, SNR (dB) y latencia al Gateway."""
     if signal_dbm >= -60:
         sig_score = 100
     elif signal_dbm >= -67:
@@ -472,7 +484,28 @@ def calculate_rating(signal_dbm, ping_ms):
     else:
         ping_score = 100
 
-    total_score = int(0.7 * sig_score + 0.3 * ping_score)
+    if snr_db is not None:
+        if snr_db >= 40:
+            snr_score = 100
+        elif snr_db >= 25:
+            snr_score = 85
+        elif snr_db >= 20:
+            snr_score = 70
+        elif snr_db >= 15:
+            snr_score = 55
+        elif snr_db >= 10:
+            snr_score = 35
+        else:
+            snr_score = 15
+        total_score = int(0.45 * sig_score + 0.30 * snr_score + 0.25 * ping_score)
+        # Evitar falsos "Excelente" si el SNR es bajo por piso de ruido elevado
+        if snr_db < 15:
+            total_score = min(total_score, 49)
+        elif snr_db < 20:
+            total_score = min(total_score, 69)
+    else:
+        total_score = int(0.7 * sig_score + 0.3 * ping_score)
+
     if total_score >= 85:
         return "Excelente", total_score, "#10b981"
     elif total_score >= 70:
@@ -571,6 +604,14 @@ class WiFiState:
         self.current_ssid = None
         self.signal_dbm = -100
         self.signal_pct = 0
+        self.noise_dbm = None
+        self.snr_db = None
+        self.snr_quality = "Sin datos"
+        self.snr_color = "#94a3b8"
+        self.snr_source = "none"
+        self.snr_source_label = "Sin conexión"
+        self.snr_measured = False
+        self.channel_busy_pct = None
         self.tx_bitrate = "N/A"
         self.rx_bitrate = "N/A"
         self.frequency_mhz = 0
@@ -639,6 +680,14 @@ class WiFiState:
             self.current_ssid = None
             self.ap_name = None
             self.signal_dbm = -100
+            self.noise_dbm = None
+            self.snr_db = None
+            self.snr_quality = "Sin datos"
+            self.snr_color = "#94a3b8"
+            self.snr_source = "none"
+            self.snr_source_label = "Sin conexión"
+            self.snr_measured = False
+            self.channel_busy_pct = None
 
 state = WiFiState()
 
@@ -656,6 +705,9 @@ def update_wifi_telemetry():
     connected_ssid = None
     signal_dbm = -100
     signal_pct = 0
+    hardware_noise_dbm = None
+    hardware_noise_source = "none"
+    channel_busy_pct = None
     freq_mhz = 0
     channel = 0
     tx_bitrate = "N/A"
@@ -671,6 +723,9 @@ def update_wifi_telemetry():
             connected_ssid = info["ssid"]
             signal_pct = info["signal_pct"]
             signal_dbm = info["signal_dbm"]
+            if info.get("hardware_noise_dbm") is not None:
+                hardware_noise_dbm = info["hardware_noise_dbm"]
+                hardware_noise_source = "hardware-netsh"
             channel = info["channel"]
             freq_mhz = info["freq_mhz"]
             band = info["band"]
@@ -737,6 +792,17 @@ def update_wifi_telemetry():
             band = "2.4 GHz"
         else:
             band = "Desconocida"
+
+        # Lectura nativa de piso de ruido en Linux (iw survey -> iwconfig -> /proc/net/wireless)
+        if connected_bssid:
+            try:
+                hw_n, hw_src, busy_pct = snr_engine.get_linux_hardware_noise(iface, freq_mhz=freq_mhz)
+                if hw_n is not None:
+                    hardware_noise_dbm = hw_n
+                    hardware_noise_source = hw_src
+                channel_busy_pct = busy_pct
+            except Exception:
+                pass
 
         try:
             nm_out = subprocess.check_output(
@@ -817,7 +883,38 @@ def update_wifi_telemetry():
         merged_aps.sort(key=lambda ap: (1 if ap.get('active') else 0, ap.get('signal', 0)), reverse=True)
         candidate_aps = merged_aps
 
-    rating_text, rating_score, badge_color = calculate_rating(signal_dbm, ping_ms)
+    # Calcular métricas unificadas de SNR (dB) y Piso de Ruido (dBm) para Windows y Linux
+    snr_info = snr_engine.compute_snr_metrics(
+        signal_dbm=signal_dbm,
+        signal_pct=signal_pct,
+        band=band,
+        channel=channel,
+        candidate_aps=candidate_aps,
+        connected_bssid=connected_bssid,
+        hardware_noise_dbm=hardware_noise_dbm,
+        hardware_source=hardware_noise_source,
+        channel_busy_pct=channel_busy_pct,
+        is_windows=IS_WINDOWS,
+    )
+    noise_dbm = snr_info["noise_dbm"]
+    snr_db = snr_info["snr_db"]
+    snr_quality = snr_info["snr_quality"]
+    snr_color = snr_info["snr_color"]
+    snr_source = snr_info["snr_source"]
+    snr_source_label = snr_info["snr_source_label"]
+    snr_measured = snr_info["snr_measured"]
+    channel_busy_pct = snr_info["channel_busy_pct"]
+
+    # Enriquecer cada AP candidato con su SNR estimado respecto al piso de ruido actual
+    if noise_dbm is not None:
+        for ap in candidate_aps:
+            ap_dbm = ap.get("signal_dbm")
+            if ap_dbm is not None and ap_dbm > -100:
+                ap["snr_db"] = max(0, int(ap_dbm) - int(noise_dbm))
+            else:
+                ap["snr_db"] = None
+
+    rating_text, rating_score, badge_color = calculate_rating(signal_dbm, ping_ms, snr_db=snr_db)
     vendor_name = lookup_vendor(connected_bssid)
     current_ap_name = lookup_ap_name(connected_bssid)
 
@@ -826,6 +923,8 @@ def update_wifi_telemetry():
         state.telemetry_history.append({
             "time": time_str,
             "signal_dbm": signal_dbm,
+            "noise_dbm": noise_dbm,
+            "snr_db": snr_db,
             "ping_ms": ping_ms,
             "app_latency_ms": state.app_latency_ms
         })
@@ -842,6 +941,14 @@ def update_wifi_telemetry():
                 connected_ssid = state.current_ssid
                 signal_dbm = state.signal_dbm
                 signal_pct = state.signal_pct
+                noise_dbm = state.noise_dbm
+                snr_db = state.snr_db
+                snr_quality = state.snr_quality
+                snr_color = state.snr_color
+                snr_source = state.snr_source
+                snr_source_label = state.snr_source_label
+                snr_measured = state.snr_measured
+                channel_busy_pct = state.channel_busy_pct
                 tx_bitrate = state.tx_bitrate
                 rx_bitrate = state.rx_bitrate
                 freq_mhz = state.frequency_mhz
@@ -849,6 +956,7 @@ def update_wifi_telemetry():
                 band = state.band
                 current_ap_name = state.ap_name
                 vendor_name = state.vendor_name
+                rating_text, rating_score, badge_color = calculate_rating(signal_dbm, ping_ms, snr_db=snr_db)
         elif connected_bssid:
             state.missed_interface_polls = 0
 
@@ -886,6 +994,14 @@ def update_wifi_telemetry():
         state.current_ssid = connected_ssid
         state.signal_dbm = signal_dbm
         state.signal_pct = signal_pct
+        state.noise_dbm = noise_dbm
+        state.snr_db = snr_db
+        state.snr_quality = snr_quality
+        state.snr_color = snr_color
+        state.snr_source = snr_source
+        state.snr_source_label = snr_source_label
+        state.snr_measured = snr_measured
+        state.channel_busy_pct = channel_busy_pct
         state.tx_bitrate = tx_bitrate
         state.rx_bitrate = rx_bitrate
         state.frequency_mhz = freq_mhz
@@ -918,6 +1034,9 @@ def update_wifi_telemetry():
                 "vendor": vendor_name,
                 "signal_dbm": signal_dbm,
                 "signal_pct": signal_pct,
+                "noise_dbm": noise_dbm,
+                "snr_db": snr_db,
+                "snr_source": snr_source,
                 "channel": channel,
                 "band": band,
                 "tx_bitrate": tx_bitrate,
@@ -1424,6 +1543,7 @@ class WiFiRequestHandler(http.server.SimpleHTTPRequestHandler):
                         f"  • Latencia HTTP Percentil 99 (P99): {stats.get('percentiles', {}).get('p99', 0)} ms\n"
                         f"  • Jitter Promedio de Red        : {stats.get('jitter', 0)} ms\n"
                         f"  • Señal Wi-Fi Promedio          : {stats.get('averages', {}).get('signal_dbm', '--')} dBm\n"
+                        f"  • SNR Promedio (Señal/Ruido)    : {stats.get('averages', {}).get('snr_db', '--')} dB (Piso Ruido: {stats.get('averages', {}).get('noise_dbm', '--')} dBm)\n"
                         "----------------------------------------------------------------------\n"
                         "ARCHIVOS ADJUNTOS EN ESTE ZIP:\n"
                         "  1. 01_telemetria_sincronizada_rf_icmp_http.csv -> Muestras completas periódicas\n"
@@ -1993,6 +2113,14 @@ class WiFiRequestHandler(http.server.SimpleHTTPRequestHandler):
                 "ssid": state.current_ssid or "Desconectado",
                 "signal_dbm": state.signal_dbm,
                 "signal_pct": state.signal_pct,
+                "noise_dbm": state.noise_dbm,
+                "snr_db": state.snr_db,
+                "snr_quality": state.snr_quality,
+                "snr_color": state.snr_color,
+                "snr_source": state.snr_source,
+                "snr_source_label": state.snr_source_label,
+                "snr_measured": state.snr_measured,
+                "channel_busy_pct": state.channel_busy_pct,
                 "tx_bitrate": state.tx_bitrate,
                 "rx_bitrate": state.rx_bitrate,
                 "frequency_mhz": state.frequency_mhz,
@@ -2085,6 +2213,13 @@ Ejemplos de uso:
             "vendor_name": state.vendor_name,
             "signal_dbm": state.signal_dbm,
             "signal_pct": state.signal_pct,
+            "noise_dbm": state.noise_dbm,
+            "snr_db": state.snr_db,
+            "snr_quality": state.snr_quality,
+            "snr_source": state.snr_source,
+            "snr_source_label": state.snr_source_label,
+            "snr_measured": state.snr_measured,
+            "channel_busy_pct": state.channel_busy_pct,
             "channel": state.channel,
             "band": state.band,
             "frequency_mhz": state.frequency_mhz,
