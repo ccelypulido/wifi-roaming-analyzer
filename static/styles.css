@@ -3405,3 +3405,59 @@ body {
   color: #0e7490;
   margin-left: 0.25rem;
 }
+
+.roaming-rf-metrics {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  margin-top: 0.15rem;
+}
+
+.roaming-snr-pill {
+  display: inline-block;
+  font-size: 0.67rem;
+  font-weight: 700;
+  font-family: monospace;
+  padding: 0.06rem 0.38rem;
+  border-radius: 4px;
+  line-height: 1.3;
+}
+
+.roaming-snr-excellent {
+  background: rgba(16, 185, 129, 0.14);
+  color: #059669;
+}
+
+.roaming-snr-good {
+  background: rgba(6, 182, 212, 0.14);
+  color: #0e7490;
+}
+
+.roaming-snr-fair {
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+}
+
+.roaming-snr-critical {
+  background: rgba(239, 68, 68, 0.15);
+  color: #dc2626;
+}
+
+.roaming-snr-muted {
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--text-muted);
+}
+
+.roaming-delta-stack {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.25rem;
+}
+
+.roaming-delta-snr {
+  font-size: 0.7rem !important;
+  font-family: monospace;
+  padding: 0.12rem 0.42rem !important;
+}

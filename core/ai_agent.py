@@ -548,7 +548,12 @@ class TelemetryAgentRuntime:
             if p_bssid and n_bssid:
                 pair_key = "<->".join(sorted([p_bssid, n_bssid]))
                 pair_counts[pair_key] = pair_counts.get(pair_key, 0) + 1
-            if (ev.get("new_signal_dbm") or -50) <= -75 or (ev.get("gw_ping_ms") or 0) > 100:
+            new_snr = ev.get("new_snr_db")
+            if (
+                (ev.get("new_signal_dbm") or -50) <= -75
+                or (new_snr is not None and new_snr < 15)
+                or (ev.get("gw_ping_ms") or 0) > 100
+            ):
                 critical_handoffs += 1
 
         ping_pong_pairs = [k for k, cnt in pair_counts.items() if cnt >= 3]

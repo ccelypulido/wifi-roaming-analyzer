@@ -124,16 +124,28 @@ def init_db():
                 prev_bssid TEXT,
                 prev_ap_name TEXT,
                 prev_signal_dbm INTEGER,
+                prev_snr_db INTEGER,
+                prev_noise_dbm INTEGER,
                 new_bssid TEXT,
                 new_ap_name TEXT,
                 new_signal_dbm INTEGER,
+                new_snr_db INTEGER,
+                new_noise_dbm INTEGER,
                 delta_dbm INTEGER,
+                delta_snr_db INTEGER,
                 gw_ping_ms REAL,
                 app_latency_ms REAL,
                 verdict TEXT
             )
         """)
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_roaming_time ON roaming_events(timestamp)")
+
+        # Non-destructive column migration for existing SQLite databases (Roaming SNR & Noise)
+        cursor.execute("PRAGMA table_info(roaming_events)")
+        existing_roaming_cols = {row["name"] for row in cursor.fetchall()}
+        for col_name in ("prev_snr_db", "prev_noise_dbm", "new_snr_db", "new_noise_dbm", "delta_snr_db"):
+            if col_name not in existing_roaming_cols:
+                cursor.execute(f"ALTER TABLE roaming_events ADD COLUMN {col_name} INTEGER")
 
         # 3. Network Diagnostics History
         cursor.execute("""
@@ -400,20 +412,26 @@ def save_roaming_event(event: Dict[str, Any]) -> int:
         cursor.execute("""
             INSERT INTO roaming_events (
                 timestamp, created_at, location, zone,
-                ssid, prev_bssid, prev_ap_name, prev_signal_dbm,
-                new_bssid, new_ap_name, new_signal_dbm, delta_dbm,
+                ssid, prev_bssid, prev_ap_name, prev_signal_dbm, prev_snr_db, prev_noise_dbm,
+                new_bssid, new_ap_name, new_signal_dbm, new_snr_db, new_noise_dbm,
+                delta_dbm, delta_snr_db,
                 gw_ping_ms, app_latency_ms, verdict
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             ts, created_at, loc, zone,
             event.get('ssid'),
             event.get('prev_bssid'),
             event.get('prev_ap_name'),
             event.get('prev_signal_dbm'),
+            event.get('prev_snr_db'),
+            event.get('prev_noise_dbm'),
             event.get('new_bssid'),
             event.get('new_ap_name'),
             event.get('new_signal_dbm'),
+            event.get('new_snr_db'),
+            event.get('new_noise_dbm'),
             event.get('delta_dbm'),
+            event.get('delta_snr_db'),
             event.get('gw_ping_ms') or event.get('ping_ms'),
             event.get('app_latency_ms'),
             event.get('verdict')
@@ -1188,9 +1206,9 @@ def export_roaming_csv(
     writer = csv.writer(output)
     writer.writerow([
         "ID", "Fecha_Hora_UTC", "Timestamp", "Sede", "Zona", "SSID",
-        "AP_Anterior_BSSID", "AP_Anterior_Nombre", "Signal_Anterior_dBm",
-        "AP_Nuevo_BSSID", "AP_Nuevo_Nombre", "Signal_Nuevo_dBm",
-        "Delta_dBm", "Ping_Gateway_ms", "Latencia_App_ms", "Veredicto"
+        "AP_Anterior_BSSID", "AP_Anterior_Nombre", "Signal_Anterior_dBm", "SNR_Anterior_dB", "Ruido_Anterior_dBm",
+        "AP_Nuevo_BSSID", "AP_Nuevo_Nombre", "Signal_Nuevo_dBm", "SNR_Nuevo_dB", "Ruido_Nuevo_dBm",
+        "Delta_dBm", "Delta_SNR_dB", "Ping_Gateway_ms", "Latencia_App_ms", "Veredicto"
     ])
     with get_connection() as conn:
         cursor = conn.cursor()
@@ -1212,11 +1230,18 @@ def export_roaming_csv(
         query += " ORDER BY id ASC"
         cursor.execute(query, params)
         for r in cursor.fetchall():
+            cols = r.keys()
             writer.writerow([
                 r['id'], r['created_at'], r['timestamp'], r['location'], r['zone'], r['ssid'],
                 r['prev_bssid'], r['prev_ap_name'], r['prev_signal_dbm'],
+                r['prev_snr_db'] if 'prev_snr_db' in cols else '',
+                r['prev_noise_dbm'] if 'prev_noise_dbm' in cols else '',
                 r['new_bssid'], r['new_ap_name'], r['new_signal_dbm'],
-                r['delta_dbm'], r['gw_ping_ms'], r['app_latency_ms'], r['verdict']
+                r['new_snr_db'] if 'new_snr_db' in cols else '',
+                r['new_noise_dbm'] if 'new_noise_dbm' in cols else '',
+                r['delta_dbm'],
+                r['delta_snr_db'] if 'delta_snr_db' in cols else '',
+                r['gw_ping_ms'], r['app_latency_ms'], r['verdict']
             ])
     return output.getvalue()
 

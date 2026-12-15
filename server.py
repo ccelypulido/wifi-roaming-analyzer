@@ -804,6 +804,12 @@ def update_wifi_telemetry():
             except Exception:
                 pass
 
+        iw_scan_signals = {}
+        try:
+            iw_scan_signals = snr_engine.get_linux_iw_scan_signals(iface)
+        except Exception:
+            iw_scan_signals = {}
+
         try:
             nm_out = subprocess.check_output(
                 ['nmcli', '-t', '-f', 'active,ssid,bssid,signal,freq,chan,rate', 'device', 'wifi'],
@@ -826,12 +832,19 @@ def update_wifi_telemetry():
                     ap_chan = parts[-2]
                     ap_rate = parts[-1]
 
+                    # Priorizar RSSI real en dBm del kernel (iw scan dump) frente a la conversión % de nmcli
+                    if ap_bssid in iw_scan_signals:
+                        ap_dbm = iw_scan_signals[ap_bssid]
+                        ap_sig = max(0, min(100, int((ap_dbm + 100) * 2)))
+                    else:
+                        ap_dbm = int((ap_sig / 2) - 100)
+
                     candidate_aps.append({
                         "active": is_active,
                         "ssid": ap_ssid,
                         "bssid": ap_bssid,
                         "signal": ap_sig,
-                        "signal_dbm": int((ap_sig / 2) - 100),
+                        "signal_dbm": ap_dbm,
                         "freq": ap_freq,
                         "channel": ap_chan,
                         "rate": ap_rate,
@@ -865,20 +878,54 @@ def update_wifi_telemetry():
                     existing["last_seen"] = now_ts
 
         # 2. Retener los APs activos o vistos en los últimos 45 segundos
+        found_active_ap = False
         for bssid_key, ap in list(state.ap_cache.items()):
             is_active = (bssid_key == connected_bssid)
             if is_active or (now_ts - ap.get("last_seen", 0.0) <= 45.0):
                 ap_entry = dict(ap)
                 ap_entry["active"] = is_active
-                if is_active and connected_ssid:
-                    # Garantizar que el AP activo siempre refleje el SSID conectado real
-                    ap_entry["ssid"] = connected_ssid
-                    ap_entry["is_same_ssid"] = True
+                if is_active:
+                    found_active_ap = True
+                    if connected_ssid:
+                        # Garantizar que el AP activo siempre refleje el SSID conectado real
+                        ap_entry["ssid"] = connected_ssid
+                        ap_entry["is_same_ssid"] = True
+                    # Sincronizar RSSI y porcentaje en vivo del enlace activo (iw link / wlanapi)
+                    # para mantener coherencia 1:1 entre Dashboard, barra superior, Escáner y Espectro RF
+                    if signal_dbm > -100:
+                        ap_entry["signal_dbm"] = signal_dbm
+                        ap_entry["signal"] = signal_pct
+                    if channel and not ap_entry.get("channel"):
+                        ap_entry["channel"] = str(channel)
+                    if freq_mhz and (not ap_entry.get("freq") or str(ap_entry.get("freq")) == "0"):
+                        ap_entry["freq"] = f"{freq_mhz} MHz"
+                    if band and band != "Desconocida" and not ap_entry.get("band"):
+                        ap_entry["band"] = band
                 elif connected_ssid:
                     ap_entry["is_same_ssid"] = bool(ap_entry.get("ssid", "").strip().lower() == connected_ssid.strip().lower())
                 merged_aps.append(ap_entry)
             else:
                 del state.ap_cache[bssid_key]
+
+        # Si el AP conectado no figuró en el último escaneo cacheado, agregarlo con la telemetría viva
+        if connected_bssid and signal_dbm > -100 and not found_active_ap:
+            active_entry = {
+                "active": True,
+                "ssid": connected_ssid or "Oculto",
+                "bssid": connected_bssid,
+                "signal": signal_pct,
+                "signal_dbm": signal_dbm,
+                "freq": f"{freq_mhz} MHz" if freq_mhz else "0",
+                "channel": str(channel) if channel else "0",
+                "band": band,
+                "rate": tx_bitrate,
+                "vendor": lookup_vendor(connected_bssid),
+                "ap_name": lookup_ap_name(connected_bssid),
+                "is_same_ssid": True,
+                "last_seen": now_ts,
+            }
+            state.ap_cache[connected_bssid] = active_entry
+            merged_aps.append(dict(active_entry))
 
         merged_aps.sort(key=lambda ap: (1 if ap.get('active') else 0, ap.get('signal', 0)), reverse=True)
         candidate_aps = merged_aps
@@ -905,9 +952,12 @@ def update_wifi_telemetry():
     snr_measured = snr_info["snr_measured"]
     channel_busy_pct = snr_info["channel_busy_pct"]
 
-    # Enriquecer cada AP candidato con su SNR estimado respecto al piso de ruido actual
+    # Enriquecer cada AP candidato con su SNR respecto al piso de ruido actual
     if noise_dbm is not None:
         for ap in candidate_aps:
+            if ap.get("active") and snr_db is not None:
+                ap["snr_db"] = snr_db
+                continue
             ap_dbm = ap.get("signal_dbm")
             if ap_dbm is not None and ap_dbm > -100:
                 ap["snr_db"] = max(0, int(ap_dbm) - int(noise_dbm))
@@ -962,6 +1012,24 @@ def update_wifi_telemetry():
 
         # Detect Roaming Handoff event
         if state.current_bssid and connected_bssid and state.current_bssid != connected_bssid:
+            prev_snr_db = state.snr_db
+            new_snr_db = snr_db
+            prev_noise_dbm = state.noise_dbm
+            new_noise_dbm = noise_dbm
+            delta_snr_db = (
+                int(new_snr_db) - int(prev_snr_db)
+                if (prev_snr_db is not None and new_snr_db is not None)
+                else None
+            )
+            if new_snr_db is not None and new_snr_db < 15:
+                roam_verdict = "Handoff degradado (SNR bajo)"
+            elif (delta_snr_db is not None and delta_snr_db > 0) or (
+                delta_snr_db is None and signal_dbm > state.signal_dbm
+            ):
+                roam_verdict = "Transición suave"
+            else:
+                roam_verdict = "Handoff detectado"
+
             event = {
                 "timestamp_raw": time.time(),
                 "timestamp": time_str,
@@ -974,12 +1042,17 @@ def update_wifi_telemetry():
                 "new_ap_name": current_ap_name,
                 "ssid": connected_ssid,
                 "prev_signal_dbm": state.signal_dbm,
+                "prev_snr_db": prev_snr_db,
+                "prev_noise_dbm": prev_noise_dbm,
                 "new_signal_dbm": signal_dbm,
+                "new_snr_db": new_snr_db,
+                "new_noise_dbm": new_noise_dbm,
                 "ping_ms": ping_ms,
                 "gw_ping_ms": ping_ms,
                 "app_latency_ms": state.app_latency_ms,
                 "delta_dbm": signal_dbm - state.signal_dbm,
-                "verdict": "Transición suave" if (signal_dbm > state.signal_dbm) else "Handoff detectado"
+                "delta_snr_db": delta_snr_db,
+                "verdict": roam_verdict
             }
             state.roaming_events.insert(0, event)
             if len(state.roaming_events) > 50:

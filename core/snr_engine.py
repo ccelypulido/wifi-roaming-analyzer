@@ -191,6 +191,54 @@ def get_linux_hardware_noise(iface: str, freq_mhz: int = 0) -> Tuple[Optional[in
     return None, "none", None
 
 
+def parse_linux_iw_scan_signals(scan_output: str) -> Dict[str, int]:
+    """
+    Parsea `iw dev <iface> scan dump` y retorna un mapa `{BSSID_UPPER: signal_dbm}`
+    con el RSSI real en dBm reportado por el kernel para cada BSS en caché.
+    """
+    signals: Dict[str, int] = {}
+    if not scan_output:
+        return signals
+
+    current_bssid: Optional[str] = None
+    for line in scan_output.splitlines():
+        bss_m = re.match(r"^BSS\s+([0-9a-fA-F:]{17})", line)
+        if bss_m:
+            current_bssid = bss_m.group(1).upper()
+            continue
+        if current_bssid:
+            sig_m = re.match(r"^\s*signal:\s*(-?\d+(?:\.\d+)?)\s*dBm", line, re.IGNORECASE)
+            if sig_m:
+                try:
+                    dbm = int(round(float(sig_m.group(1))))
+                    if -100 <= dbm <= -10:
+                        signals[current_bssid] = dbm
+                except ValueError:
+                    pass
+                current_bssid = None
+    return signals
+
+
+def get_linux_iw_scan_signals(iface: str) -> Dict[str, int]:
+    """
+    Consulta el caché BSS del kernel vía `iw dev <iface> scan dump` (sin requerir root)
+    para obtener el RSSI real en dBm de los APs vecinos y evitar la distorsión de % de nmcli.
+    """
+    if not iface:
+        return {}
+    try:
+        out = subprocess.check_output(
+            ["iw", "dev", iface, "scan", "dump"],
+            text=True,
+            errors="replace",
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+        )
+        return parse_linux_iw_scan_signals(out)
+    except Exception:
+        return {}
+
+
 # ==============================================================================
 # Colectores Nativos Windows (wlanapi.dll + netsh)
 # ==============================================================================

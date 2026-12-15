@@ -1376,6 +1376,43 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       telemetryChart.update();
     }
+
+    // 7. Sincronizar el AP conectado en el Escáner de APs Vecinos y Espectro RF con cada ciclo de 1.5s
+    if (Array.isArray(cachedScannerAps) && cachedScannerAps.length > 0 && data.bssid) {
+      const activeBssid = String(data.bssid).toUpperCase();
+      let scannerUpdated = false;
+      for (const ap of cachedScannerAps) {
+        const isCurrent = Boolean(ap.active) || String(ap.bssid || '').toUpperCase() === activeBssid;
+        if (isCurrent) {
+          if (data.signal_dbm !== undefined && data.signal_dbm !== null && data.signal_dbm > -100) {
+            if (ap.signal_dbm !== data.signal_dbm) {
+              ap.signal_dbm = data.signal_dbm;
+              scannerUpdated = true;
+            }
+          }
+          if (data.signal_pct !== undefined && data.signal_pct !== null) {
+            if (ap.signal !== data.signal_pct) {
+              ap.signal = data.signal_pct;
+              scannerUpdated = true;
+            }
+          }
+          if (data.snr_db !== undefined) {
+            if (ap.snr_db !== data.snr_db) {
+              ap.snr_db = data.snr_db;
+              scannerUpdated = true;
+            }
+          }
+          break;
+        }
+      }
+      if (scannerUpdated) {
+        const scannerTab = document.getElementById('tab-ap-scanner');
+        if (scannerTab && scannerTab.classList.contains('active')) {
+          renderApScannerTable();
+          updateSpectrumData(cachedScannerAps);
+        }
+      }
+    }
   }
 
   function updatePhaseHealthChip(boxEl, badgeEl, valMs, warnThreshold, dangerThreshold) {
@@ -1506,12 +1543,46 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
       }
 
+      const renderRoamingSnrPill = (snrVal, noiseVal) => {
+        if (snrVal === null || snrVal === undefined || snrVal === '') {
+          return '<span class="roaming-snr-pill roaming-snr-muted" title="Registro previo sin telemetría de SNR">SNR --</span>';
+        }
+        const snrNum = Number(snrVal);
+        let pillClass = 'roaming-snr-critical';
+        if (snrNum >= 40) pillClass = 'roaming-snr-excellent';
+        else if (snrNum >= 25) pillClass = 'roaming-snr-good';
+        else if (snrNum >= 15) pillClass = 'roaming-snr-fair';
+        const noiseTip = (noiseVal !== null && noiseVal !== undefined && noiseVal !== '')
+          ? ` | Piso de Ruido: ${noiseVal} dBm`
+          : '';
+        return `<span class="roaming-snr-pill ${pillClass}" title="SNR: ${snrNum} dB${noiseTip}">SNR ${snrNum} dB</span>`;
+      };
+
       roamingTableBody.innerHTML = events.map(e => {
         const timeFormatted = formatLocalTime(e.timestamp_raw || e.timestamp || e.created_at);
         const dateFormatted = formatLocalDate(e.timestamp_raw || e.created_at || e.date);
         const prevBssid = e.prev_bssid || '';
         const newBssid = e.new_bssid || '';
         const rowLoc = `${e.location || ''} ${e.zone ? '- ' + e.zone : ''}`.trim();
+
+        const hasPrevSnr = e.prev_snr_db !== null && e.prev_snr_db !== undefined && e.prev_snr_db !== '';
+        const hasNewSnr = e.new_snr_db !== null && e.new_snr_db !== undefined && e.new_snr_db !== '';
+        let deltaSnr = (e.delta_snr_db !== null && e.delta_snr_db !== undefined && e.delta_snr_db !== '')
+          ? Number(e.delta_snr_db)
+          : (hasPrevSnr && hasNewSnr ? Number(e.new_snr_db) - Number(e.prev_snr_db) : null);
+
+        const deltaSnrHtml = deltaSnr !== null
+          ? `<span class="badge roaming-delta-snr" style="background: ${deltaSnr >= 0 ? 'rgba(16, 185, 129, 0.14)' : 'rgba(239, 68, 68, 0.14)'}; color: ${deltaSnr >= 0 ? '#059669' : '#dc2626'};" title="Variación de SNR entre AP origen y AP destino">SNR ${deltaSnr > 0 ? '+' : ''}${deltaSnr} dB</span>`
+          : '';
+
+        const verdictText = e.verdict || 'Handoff';
+        const verdictLower = verdictText.toLowerCase();
+        const verdictStyle = verdictLower.includes('degrad')
+          ? 'background: rgba(239, 68, 68, 0.14); color: #dc2626;'
+          : (verdictLower.includes('suave')
+            ? 'background: rgba(16, 185, 129, 0.14); color: #059669;'
+            : 'background: rgba(6, 182, 212, 0.12); color: var(--accent-cyan);');
+
         return `
         <tr>
           <td>
@@ -1527,7 +1598,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 <span class="mac-subtext">${escapeHtml(prevBssid || '--')}</span>
                 ${prevBssid ? `<button type="button" class="btn-quick-name-ap" onclick="openQuickNameApModal('${escapeHtml(prevBssid)}', '${escapeHtml(e.prev_ap_name || '')}', '${escapeHtml(rowLoc)}')" title="Asignar o editar alias de este AP"><i class="fa-solid fa-tag"></i></button>` : ''}
               </div>
-              <small style="color: var(--text-muted);">${e.prev_signal_dbm || '--'} dBm</small>
+              <div class="roaming-rf-metrics">
+                <small style="color: var(--text-muted);">${e.prev_signal_dbm ?? '--'} dBm</small>
+                ${renderRoamingSnrPill(e.prev_snr_db, e.prev_noise_dbm)}
+              </div>
             </div>
           </td>
           <td>
@@ -1537,20 +1611,26 @@ document.addEventListener('DOMContentLoaded', () => {
                 <span class="mac-subtext">${escapeHtml(newBssid || '--')}</span>
                 ${newBssid ? `<button type="button" class="btn-quick-name-ap" onclick="openQuickNameApModal('${escapeHtml(newBssid)}', '${escapeHtml(e.new_ap_name || '')}', '${escapeHtml(rowLoc)}')" title="Asignar o editar alias de este AP"><i class="fa-solid fa-tag"></i></button>` : ''}
               </div>
-              <small style="color: var(--accent-emerald);">${e.new_signal_dbm || '--'} dBm</small>
+              <div class="roaming-rf-metrics">
+                <small style="color: var(--accent-emerald);">${e.new_signal_dbm ?? '--'} dBm</small>
+                ${renderRoamingSnrPill(e.new_snr_db, e.new_noise_dbm)}
+              </div>
             </div>
           </td>
           <td>
-            <span class="badge" style="background: ${(e.delta_dbm >= 0) ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)'}; color: ${(e.delta_dbm >= 0) ? '#10b981' : '#ef4444'};">
-              ${e.delta_dbm > 0 ? '+' : ''}${e.delta_dbm} dBm
-            </span>
+            <div class="roaming-delta-stack">
+              <span class="badge" style="background: ${(e.delta_dbm >= 0) ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)'}; color: ${(e.delta_dbm >= 0) ? '#10b981' : '#ef4444'};">
+                ${e.delta_dbm > 0 ? '+' : ''}${e.delta_dbm} dBm
+              </span>
+              ${deltaSnrHtml}
+            </div>
           </td>
           <td>
             <strong style="color: var(--text-primary);">${e.app_latency_ms ? `${e.app_latency_ms} ms` : (e.gw_ping_ms ? `Ping ${e.gw_ping_ms} ms` : '--')}</strong>
           </td>
           <td>
-            <span class="badge" style="background: rgba(6, 182, 212, 0.12); color: var(--accent-cyan);">
-              ${escapeHtml(e.verdict || 'Handoff')}
+            <span class="badge" style="${verdictStyle}">
+              ${escapeHtml(verdictText)}
             </span>
           </td>
         </tr>
